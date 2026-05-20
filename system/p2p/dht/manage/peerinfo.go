@@ -8,17 +8,17 @@ import (
 
 	"github.com/33cn/chain33/queue"
 	"github.com/33cn/chain33/types"
-	"github.com/libp2p/go-libp2p-core/host"
-	"github.com/libp2p/go-libp2p-core/peer"
+	"github.com/libp2p/go-libp2p/core/host"
+	"github.com/libp2p/go-libp2p/core/peer"
 )
 
 // PeerInfoManager peer info manager
 type PeerInfoManager struct {
+	maxHeight int64
 	ctx       context.Context
 	peerInfo  sync.Map
 	client    queue.Client
 	host      host.Host
-	maxHeight int64
 }
 
 type peerStoreInfo struct {

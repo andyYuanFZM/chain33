@@ -7,6 +7,7 @@
 // Use of this source code is governed by an ISC
 // license that can be found in the LICENSE file.
 
+//go:build !windows && !plan9
 // +build !windows,!plan9
 
 // Package limits 实现设置进程打开文件资源数
@@ -57,7 +58,7 @@ func SetLimits() error {
 	return nil
 }
 
-//GetLimits 获取limits
+// GetLimits 获取limits
 func GetLimits() (syscall.Rlimit, error) {
 	var rLimit syscall.Rlimit
 	err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &rLimit)

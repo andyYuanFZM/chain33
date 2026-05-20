@@ -41,6 +41,7 @@ type Client interface {
 	NewMessage(topic string, ty int64, data interface{}) (msg *Message)
 	FreeMessage(msg ...*Message) //回收msg， 需要注意回收时上下文不再引用
 	GetConfig() *types.Chain33Config
+	GetQueue() Queue
 }
 
 // Module be used for module interface
@@ -80,9 +81,14 @@ func (client *client) GetConfig() *types.Chain33Config {
 	return cfg
 }
 
+// GetQueue get queue
+func (client *client) GetQueue() Queue {
+	return client.q
+}
+
 // Send 发送消息,msg 消息 ,waitReply 是否等待回应
-//1. 系统保证send出去的消息就是成功了，除非系统崩溃
-//2. 系统保证每个消息都有对应的 response 消息
+// 1. 系统保证send出去的消息就是成功了，除非系统崩溃
+// 2. 系统保证每个消息都有对应的 response 消息
 func (client *client) Send(msg *Message, waitReply bool) (err error) {
 	timeout := time.Duration(-1)
 	err = client.SendTimeout(msg, waitReply, timeout)
@@ -145,7 +151,7 @@ func (client *client) WaitTimeout(msg *Message, timeout time.Duration) (*Message
 	if msg.chReply == nil {
 		return &Message{}, errors.New("empty wait channel")
 	}
-
+	sub := client.q.chanSub(msg.Topic)
 	var t <-chan time.Time
 	if timeout > 0 {
 		timer := time.NewTimer(timeout)
@@ -155,6 +161,8 @@ func (client *client) WaitTimeout(msg *Message, timeout time.Duration) (*Message
 	select {
 	case msg = <-msg.chReply:
 		return msg, msg.Err()
+	case <-sub.done:
+		return nil, types.ErrChannelClosed
 	case <-client.done:
 		return &Message{}, ErrIsQueueClosed
 	case <-t:
@@ -257,6 +265,9 @@ func (client *client) Sub(topic string) {
 					return
 				}
 				client.Recv() <- data
+			case <-sub.done:
+				qlog.Info("unsub5", "topic", topic)
+				return
 			default:
 				select {
 				case data, ok := <-sub.high:

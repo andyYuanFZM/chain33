@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-//Package types dht public types
+// Package types dht public types
 package types
 
 import (
@@ -18,11 +18,6 @@ const (
 
 	// DefaultP2PPort 默认端口
 	DefaultP2PPort = 13803
-
-	// DefaultMinExtendRoutingTableSize ...
-	DefaultMinExtendRoutingTableSize = 200
-	// DefaultMaxExtendRoutingTableSize ...
-	DefaultMaxExtendRoutingTableSize = 300
 
 	// MinPercentage ...
 	MinPercentage = 10

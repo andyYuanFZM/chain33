@@ -1,7 +1,10 @@
 package mempool
 
 import (
+	"bytes"
 	"errors"
+	"sort"
+	"sync/atomic"
 	"time"
 
 	"github.com/33cn/chain33/common"
@@ -64,7 +67,7 @@ func (mem *Mempool) checkExpireValid(tx *types.Transaction) bool {
 func (mem *Mempool) checkTx(msg *queue.Message) *queue.Message {
 	tx := msg.GetData().(types.TxGroup).Tx()
 	// 检查接收地址是否合法
-	if err := address.CheckAddress(tx.To); err != nil {
+	if err := address.CheckAddress(tx.To, atomic.LoadInt64(&mem.currHeight)); err != nil {
 		msg.Data = types.ErrInvalidAddress
 		return msg
 	}
@@ -80,6 +83,7 @@ func (mem *Mempool) checkTx(msg *queue.Message) *queue.Message {
 		msg.Data = err
 		return msg
 	}
+
 	return msg
 }
 
@@ -90,31 +94,31 @@ func (mem *Mempool) checkTxs(msg *queue.Message) *queue.Message {
 		msg.Data = types.ErrEmptyTx
 		return msg
 	}
-	txmsg := msg.GetData().(*types.Transaction)
-	//普通的交易
-	tx := types.NewTransactionCache(txmsg)
-	types.AssertConfig(mem.client)
-	err := tx.Check(mem.client.GetConfig(), mem.GetHeader().GetHeight()+1, mem.cfg.MinTxFeeRate, mem.cfg.MaxTxFee)
+
+	cacheTx := types.NewTransactionCache(msg.GetData().(*types.Transaction))
+	msg.Data = cacheTx
+
+	cfg := mem.client.GetConfig()
+	// 转发的交易由主链验证, 平行链忽略基础检查
+	if types.IsForward2MainChainTx(cfg, cacheTx.Transaction) {
+		return msg
+	}
+
+	err := cacheTx.Check(cfg, mem.GetHeader().GetHeight()+1, mem.cfg.MinTxFeeRate, mem.api.GetConfig().GetMaxTxFee(mem.GetHeader().GetHeight()+1))
+	if err == nil && mem.cfg.IsLevelFee {
+		err = mem.checkLevelFee(cacheTx)
+	}
+
+	var txs *types.Transactions
+	if err == nil {
+		txs, err = cacheTx.GetTxGroup()
+	}
+
 	if err != nil {
 		msg.Data = err
 		return msg
 	}
-	if mem.cfg.IsLevelFee {
-		err = mem.checkLevelFee(tx)
-		if err != nil {
-			msg.Data = err
-			return msg
-		}
-	}
-	//放在交易费检查后面进行 哈希缓存设置，避免哈希缓存改变原始交易size
-	//txmsg.ReCalcCacheHash()
-	//检查txgroup 中的每个交易
-	txs, err := tx.GetTxGroup()
-	if err != nil {
-		msg.Data = err
-		return msg
-	}
-	msg.Data = tx
+
 	//普通交易
 	if txs == nil {
 		return mem.checkTx(msg)
@@ -144,7 +148,7 @@ func (mem *Mempool) checkLevelFee(tx *types.TransactionCache) error {
 	return nil
 }
 
-//checkTxRemote 检查账户余额是否足够，并加入到Mempool，成功则传入goodChan，若加入Mempool失败则传入badChan
+// checkTxRemote 检查账户余额是否足够，并加入到Mempool，成功则传入goodChan，若加入Mempool失败则传入badChan
 func (mem *Mempool) checkTxRemote(msg *queue.Message) *queue.Message {
 	tx := msg.GetData().(types.TxGroup)
 	lastheader := mem.GetHeader()
@@ -161,6 +165,7 @@ func (mem *Mempool) checkTxRemote(msg *queue.Message) *queue.Message {
 	} else {
 		temtxlist.Txs = append(temtxlist.Txs, txGroup.GetTxs()...)
 	}
+
 	temtxlist.Height = lastheader.Height
 	newtxs, err := util.CheckDupTx(mem.client, temtxlist.Txs, temtxlist.Height)
 	if err != nil {
@@ -195,10 +200,55 @@ func (mem *Mempool) checkTxRemote(msg *queue.Message) *queue.Message {
 		}
 	}
 
+	//检查mempool内是否有相同的tx.nonce
+	err = mem.evmTxNonceCheck(tx.Tx())
+	if err != nil {
+		msg.Data = err
+		return msg
+	}
+
 	err = mem.PushTx(tx.Tx())
 	if err != nil {
+		if err == types.ErrMemFull {
+			//has a sleep
+			time.Sleep(time.Millisecond * 200)
+		}
 		mlog.Error("checkTxRemote", "push err", err)
 		msg.Data = err
 	}
 	return msg
+}
+
+// evmTxNonceCheck 检查eth noce 是否有重复值，如果有的话，需要比较txFee大小，用于替换较小的fee的那笔交易
+func (mem *Mempool) evmTxNonceCheck(tx *types.Transaction) error {
+	if !types.IsEthSignID(tx.Tx().GetSignature().GetTy()) {
+		return nil
+	}
+
+	//较小的nonce 则返回错误，不被允许进入mempool
+	if tx.GetNonce() < mem.getCurrentNonce(tx.From()) {
+		return types.ErrLowNonce
+	}
+	details := mem.GetAccTxs(&types.ReqAddrs{Addrs: []string{tx.From()}})
+	txs := details.GetTxs()
+	txs = append(txs, &types.TransactionDetail{Tx: tx, Index: int64(len(txs))})
+	if len(txs) > 1 {
+		sort.SliceStable(txs, func(i, j int) bool { //nonce asc
+			return txs[i].Tx.GetNonce() < txs[j].Tx.GetNonce()
+		})
+		//遇到相同的Nonce ,较低的手续费的交易将被删除
+		for i, stx := range txs {
+			if bytes.Equal(stx.Tx.Hash(), tx.Hash()) {
+				continue
+			}
+			if txs[i].GetTx().GetNonce() == tx.GetNonce() {
+				mlog.Info("evmTxNonceCheck", "from:", tx.From(), "pre tx hash", common.ToHex(txs[i].GetTx().Hash()), "detect transaction acceleration action:", "reject")
+				return errors.New("disable transaction acceleration")
+			}
+		}
+
+	}
+
+	return nil
+
 }

@@ -9,9 +9,8 @@ import (
 	"fmt"
 	"net/http"
 	_ "net/http/pprof"
-	"testing"
-
 	"sync"
+	"testing"
 
 	"github.com/33cn/chain33/common"
 	"github.com/33cn/chain33/common/address"
@@ -276,7 +275,7 @@ func TestExecBlock(t *testing.T) {
 //4. 排除掉网络掉影响
 //5. 先对leveldb 做一个性能的测试
 
-//区块执行新能测试
+// 区块执行新能测试
 func BenchmarkExecBlock(b *testing.B) {
 	b.ReportAllocs()
 	mock33 := newMockNode()
@@ -396,6 +395,7 @@ func demoCalcLocalKey(addr string, id string) []byte {
 func TestExecLocalSameTime1(t *testing.T) {
 	mock33 := newMockNode()
 	defer mock33.Close()
+	types.AllowUserExec = append(types.AllowUserExec, []byte("demo2"))
 	cfg := mock33.GetClient().GetConfig()
 	orderflag = 1
 	genkey := mock33.GetGenesisKey()

@@ -29,6 +29,7 @@ const (
 	TypeFactomFactoids     uint32 = 0x80000083
 	TypeFactomEntryCredits uint32 = 0x80000084
 	TypeZcash              uint32 = 0x80000085
+	TypeAS                 uint32 = 0x80000382
 	TypeBty                uint32 = 0x80003333
 	TypeYcc                uint32 = 0x80003334
 )
@@ -40,6 +41,7 @@ var CoinName = map[uint32]string{
 	TypeBitcoin:      "BTC",
 	TypeLitecoin:     "LTC",
 	TypeZcash:        "ZEC",
+	TypeAS:           "AS",
 	TypeBty:          "BTY",
 	TypeYcc:          "YCC",
 }
@@ -51,11 +53,12 @@ var coinNameType = map[string]uint32{
 	"BTC": TypeBitcoin,
 	"LTC": TypeLitecoin,
 	"ZEC": TypeZcash,
+	"AS":  TypeAS,
 	"BTY": TypeBty,
 	"YCC": TypeYcc,
 }
 
-//GetSLIP0044CoinType 获取货币的 CoinType 值
+// GetSLIP0044CoinType 获取货币的 CoinType 值
 func GetSLIP0044CoinType(name string) uint32 {
 	name = strings.ToUpper(name)
 	if ty, ok := coinNameType[name]; ok {
@@ -84,7 +87,7 @@ func (w *HDWallet) NewKeyPair(index uint32) (priv, pub []byte, err error) {
 		return key.Key, key.PublicKey().Key, err
 	}
 
-	edcrypto, err := crypto.New(crypto.GetName(int(w.KeyType)))
+	edcrypto, err := crypto.Load(crypto.GetName(int(w.KeyType)), -1)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -142,10 +145,10 @@ func PrivkeyToPub(coinType, keyTy uint32, priv []byte) ([]byte, error) {
 
 // PubToAddress 将公钥转换成地址
 func PubToAddress(pub []byte) (string, error) {
-	return address.PubKeyToAddr(pub), nil
+	return address.PubKeyToAddr(address.DefaultID, pub), nil
 }
 
-//NewMnemonicString 创建助记词 lang=0 英文助记词，lang=1 中文助记词bitsize=[128,256]并且bitsize%32=0
+// NewMnemonicString 创建助记词 lang=0 英文助记词，lang=1 中文助记词bitsize=[128,256]并且bitsize%32=0
 func NewMnemonicString(lang, bitsize int) (string, error) {
 	entropy, err := bip39.NewEntropy(bitsize)
 	if err != nil {

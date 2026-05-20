@@ -237,7 +237,7 @@ func testWalletImportPrivkeysFile2(t *testing.T) {
 	testProcImportPrivkeysFile2(t, wallet)
 }
 
-//ProcWalletLock
+// ProcWalletLock
 func testSeed(t *testing.T, wallet *Wallet) {
 	println("TestSeed begin")
 
@@ -325,7 +325,7 @@ func testProcCreateNewAccount(t *testing.T, wallet *Wallet) {
 	}
 
 	//通过privkey生成一个pubkey然后换算成对应的addr
-	cr, err := crypto.New(types.GetSignName("", wallet.SignType), crypto.WithNewOptionEnableCheck(wallet.lastHeader.GetHeight()))
+	cr, err := crypto.Load(types.GetSignName("", wallet.SignType), wallet.lastHeader.GetHeight())
 	require.NoError(t, err)
 
 	Privkey := "0xb94ae286a508e4bb3fbbcb61997822fea6f0a534510597ef8eb60a19d6b219a0"
@@ -333,10 +333,10 @@ func testProcCreateNewAccount(t *testing.T, wallet *Wallet) {
 	priv, err := cr.PrivKeyFromBytes(privkeybyte)
 	require.NoError(t, err)
 
-	addr := address.PubKeyToAddress(priv.PubKey().Bytes())
-	FromAddr = addr.String()
+	addr := address.PubKeyToAddr(address.DefaultID, priv.PubKey().Bytes())
+	FromAddr = addr
 	var acc types.Account
-	acc.Addr = addr.String()
+	acc.Addr = addr
 	acc.Balance = int64(1e16)
 	acc.Currency = int32(10)
 	acc.Frozen = int64(10)
@@ -352,7 +352,7 @@ func testProcCreateNewAccount(t *testing.T, wallet *Wallet) {
 	for _, acc1 := range accountlist.Wallets {
 		exist := false
 		for _, acc2 := range accs[:10] {
-			if equal(*acc1.Acc, *acc2) {
+			if equal(acc1.Acc, acc2) {
 				exist = true
 				break
 			}
@@ -366,7 +366,7 @@ func testProcCreateNewAccount(t *testing.T, wallet *Wallet) {
 	println("--------------------------")
 }
 
-func equal(acc1 types.Account, acc2 types.Account) bool {
+func equal(acc1, acc2 *types.Account) bool {
 	if acc1.Currency != acc2.Currency {
 		return false
 	}
@@ -386,7 +386,7 @@ func testProcImportPrivKey(t *testing.T, wallet *Wallet) {
 	println("TestProcImportPrivKey begin")
 
 	//生成一个pubkey然后换算成对应的addr
-	cr, err := crypto.New(types.GetSignName("", wallet.SignType), crypto.WithNewOptionEnableCheck(wallet.lastHeader.GetHeight()))
+	cr, err := crypto.Load(types.GetSignName("", wallet.SignType), wallet.lastHeader.GetHeight())
 	require.NoError(t, err)
 
 	priv, err := cr.GenKey()
@@ -402,7 +402,7 @@ func testProcImportPrivKey(t *testing.T, wallet *Wallet) {
 	privKey.Label = "ImportPrivKey-Label"
 	resp, _ := wallet.GetAPI().ExecWalletFunc("wallet", "WalletImportPrivkey", privKey)
 	importedAcc := resp.(*types.WalletAccount)
-	if importedAcc.Label != "ImportPrivKey-Label" || importedAcc.Acc.Addr != address.PubKeyToAddress(priv.PubKey().Bytes()).String() {
+	if importedAcc.Label != "ImportPrivKey-Label" || importedAcc.Acc.Addr != address.PubKeyToAddr(address.DefaultID, priv.PubKey().Bytes()) {
 		t.Error("testProcImportPrivKey failed")
 		return
 	}
@@ -414,7 +414,7 @@ func testProcImportPrivKey(t *testing.T, wallet *Wallet) {
 
 	wallet.GetAPI().ExecWalletFunc("wallet", "WalletImportPrivkey", privKey)
 
-	addr := &types.ReqString{Data: address.PubKeyToAddress(priv.PubKey().Bytes()).String()}
+	addr := &types.ReqString{Data: address.PubKeyToAddr(address.DefaultID, priv.PubKey().Bytes())}
 	_, err = wallet.GetAPI().ExecWalletFunc("wallet", "DumpPrivkey", &types.ReqString{Data: "wrongaddr"})
 	assert.Equal(t, err.Error(), types.ErrAddrNotExist.Error())
 
@@ -547,7 +547,7 @@ func testProcWalletTxList(t *testing.T, wallet *Wallet) {
 	println("--------------------------")
 }
 
-//(SendToAddress *types.ReqWalletSendToAddress) (*types.ReplyHash, error) {
+// (SendToAddress *types.ReqWalletSendToAddress) (*types.ReplyHash, error) {
 func testProcSendToAddress(t *testing.T, wallet *Wallet) {
 	println("TestProcSendToAddress begin")
 	transfer := &types.ReqWalletSendToAddress{
@@ -574,7 +574,7 @@ func testProcSendToAddress(t *testing.T, wallet *Wallet) {
 	println("--------------------------")
 }
 
-//ProcWalletSetFee(WalletSetFee *types.ReqWalletSetFee) error {
+// ProcWalletSetFee(WalletSetFee *types.ReqWalletSetFee) error {
 func testProcWalletSetFee(t *testing.T, wallet *Wallet) {
 	println("TestProcWalletSetFee begin")
 	var fee int64 = 1000000
@@ -587,7 +587,7 @@ func testProcWalletSetFee(t *testing.T, wallet *Wallet) {
 	println("--------------------------")
 }
 
-//ProcWalletSetLabel(SetLabel *types.ReqWalletSetLabel) (*types.WalletAccount, error)
+// ProcWalletSetLabel(SetLabel *types.ReqWalletSetLabel) (*types.WalletAccount, error)
 func testProcWalletSetLabel(t *testing.T, wallet *Wallet) {
 	println("TestProcWalletSetLabel begin")
 	setLabel := &types.ReqWalletSetLabel{
@@ -619,7 +619,7 @@ func testProcWalletSetLabel(t *testing.T, wallet *Wallet) {
 	println("--------------------------")
 }
 
-//ProcMergeBalance(MergeBalance *types.ReqWalletMergeBalance) (*types.ReplyHashes, error) {
+// ProcMergeBalance(MergeBalance *types.ReqWalletMergeBalance) (*types.ReplyHashes, error) {
 func testProcMergeBalance(t *testing.T, wallet *Wallet) {
 	println("TestProcMergeBalance begin")
 	mergeBalance := &types.ReqWalletMergeBalance{To: ToAddr2}
@@ -634,7 +634,7 @@ func testProcMergeBalance(t *testing.T, wallet *Wallet) {
 	println("--------------------------")
 }
 
-//ProcWalletSetPasswd(Passwd *types.ReqWalletSetPasswd) error {
+// ProcWalletSetPasswd(Passwd *types.ReqWalletSetPasswd) error {
 func testProcWalletSetPasswd(t *testing.T, wallet *Wallet) {
 	println("TestProcWalletSetPasswd begin")
 	passwd := &types.ReqWalletSetPasswd{
@@ -653,7 +653,7 @@ func testProcWalletSetPasswd(t *testing.T, wallet *Wallet) {
 	println("--------------------------")
 }
 
-//ProcWalletLock
+// ProcWalletLock
 func testProcWalletLock(t *testing.T, wallet *Wallet) {
 	println("TestProcWalletLock begin")
 	_, err := wallet.GetAPI().ExecWalletFunc("wallet", "WalletLock", &types.ReqNil{})
@@ -878,16 +878,17 @@ func testSendTx(t *testing.T, wallet *Wallet) {
 
 	_, err = wallet.GetAllPrivKeys()
 	assert.NoError(t, err)
-	hash, err := wallet.SendTransaction(&types.ReceiptAccountTransfer{}, []byte("coins"), priv, ToAddr1)
+
+	hash, err := wallet.SendTransaction(&types.ReceiptAccountTransfer{}, []byte("coins"), priv, address.GetDefaultAddressID(), ToAddr1)
 	assert.NoError(t, err)
 
 	//wallet.WaitTx(hash)
 	wallet.WaitTxs([][]byte{hash})
-	hash, err = wallet.SendTransaction(&types.ReceiptAccountTransfer{}, []byte("test"), priv, ToAddr1)
+	hash, err = wallet.SendTransaction(&types.ReceiptAccountTransfer{}, []byte("test"), priv, address.GetDefaultAddressID(), ToAddr1)
 	assert.NoError(t, err)
 	t.Log(common.ToHex(hash))
 
-	err = wallet.sendTransactionWait(&types.ReceiptAccountTransfer{}, []byte("test"), priv, ToAddr1)
+	err = wallet.sendTransactionWait(&types.ReceiptAccountTransfer{}, []byte("test"), priv, address.GetDefaultAddressID(), ToAddr1)
 	assert.NoError(t, err)
 
 	_, err = wallet.getMinerColdAddr(addr)

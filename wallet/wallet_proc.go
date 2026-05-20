@@ -14,6 +14,8 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/33cn/chain33/system/address/eth"
+
 	"github.com/pkg/errors"
 
 	"github.com/33cn/chain33/account"
@@ -25,20 +27,21 @@ import (
 	"github.com/33cn/chain33/types"
 	"github.com/33cn/chain33/wallet/bipwallet"
 	wcom "github.com/33cn/chain33/wallet/common"
-	"github.com/golang/protobuf/proto"
 )
 
 // ProcSignRawTx 用钱包对交易进行签名
-//input:
-//type ReqSignRawTx struct {
-//	Addr    string
-//	Privkey string
-//	TxHex   string
-//	Expire  string
-//}
-//output:
-//string
-//签名交易
+// input:
+//
+//	type ReqSignRawTx struct {
+//		Addr    string
+//		Privkey string
+//		TxHex   string
+//		Expire  string
+//	}
+//
+// output:
+// string
+// 签名交易
 func (wallet *Wallet) ProcSignRawTx(unsigned *types.ReqSignRawTx) (string, error) {
 	wallet.mtx.Lock()
 	defer wallet.mtx.Unlock()
@@ -51,6 +54,7 @@ func (wallet *Wallet) ProcSignRawTx(unsigned *types.ReqSignRawTx) (string, error
 	//}
 
 	var key crypto.PrivKey
+	addressID := unsigned.GetAddressID()
 	if unsigned.GetAddr() != "" {
 		ok, err := wallet.checkWalletStatus()
 		if !ok {
@@ -60,6 +64,11 @@ func (wallet *Wallet) ProcSignRawTx(unsigned *types.ReqSignRawTx) (string, error
 		if err != nil {
 			return "", err
 		}
+		addressID, err = address.GetAddressType(unsigned.Addr)
+		if err != nil {
+			return "", types.ErrInvalidAddress
+		}
+
 	} else if unsigned.GetPrivkey() != "" {
 		keyByte, err := common.FromHex(unsigned.GetPrivkey())
 		if err != nil {
@@ -68,7 +77,7 @@ func (wallet *Wallet) ProcSignRawTx(unsigned *types.ReqSignRawTx) (string, error
 		if len(keyByte) == 0 {
 			return "", types.ErrPrivateKeyLen
 		}
-		cr, err := crypto.New(types.GetSignName("", wallet.SignType), crypto.WithNewOptionEnableCheck(wallet.lastHeader.GetHeight()))
+		cr, err := crypto.Load(types.GetSignName("", wallet.SignType), wallet.lastHeader.GetHeight())
 		if err != nil {
 			return "", err
 		}
@@ -79,6 +88,8 @@ func (wallet *Wallet) ProcSignRawTx(unsigned *types.ReqSignRawTx) (string, error
 	} else {
 		return "", types.ErrNoPrivKeyOrAddr
 	}
+	// signID integrate crypto ID with address ID
+	signID := types.EncodeSignID(int32(wallet.SignType), addressID)
 
 	txByteData, err := common.FromHex(unsigned.GetTxHex())
 	if err != nil {
@@ -95,7 +106,10 @@ func (wallet *Wallet) ProcSignRawTx(unsigned *types.ReqSignRawTx) (string, error
 	}
 
 	//To to set fee based on bigger of two fees, on is from sign request and the other is calculated based on tx size
-	tx.Fee = unsigned.Fee
+	if unsigned.Fee != 0 {
+		tx.Fee = unsigned.Fee
+	}
+
 	proper, err := wallet.api.GetProperFee(nil)
 	if err != nil {
 		return "", err
@@ -128,7 +142,7 @@ func (wallet *Wallet) ProcSignRawTx(unsigned *types.ReqSignRawTx) (string, error
 		return "", err
 	}
 	if group == nil {
-		tx.Sign(int32(wallet.SignType), key)
+		tx.Sign(signID, key)
 		txHex := types.Encode(&tx)
 		signedTx := hex.EncodeToString(txHex)
 		return signedTx, nil
@@ -141,7 +155,7 @@ func (wallet *Wallet) ProcSignRawTx(unsigned *types.ReqSignRawTx) (string, error
 		group.SetExpire(cfg, 0, time.Duration(expire))
 		group.RebuiltGroup()
 		for i := range group.Txs {
-			err := group.SignN(i, int32(wallet.SignType), key)
+			err := group.SignN(i, signID, key)
 			if err != nil {
 				return "", err
 			}
@@ -152,7 +166,7 @@ func (wallet *Wallet) ProcSignRawTx(unsigned *types.ReqSignRawTx) (string, error
 		return signedTx, nil
 	}
 	index--
-	err = group.SignN(int(index), int32(wallet.SignType), key)
+	err = group.SignN(int(index), signID, key)
 	if err != nil {
 		return "", err
 	}
@@ -180,13 +194,16 @@ func (wallet *Wallet) ProcGetAccount(req *types.ReqGetAccount) (*types.WalletAcc
 }
 
 // ProcGetAccountList 获取钱包账号列表
-//output:
-//type WalletAccounts struct {
-//	Wallets []*WalletAccount
-//type WalletAccount struct {
-//	Acc   *Account
-//	Label string
-//获取钱包的地址列表
+// output:
+//
+//	type WalletAccounts struct {
+//		Wallets []*WalletAccount
+//
+//	type WalletAccount struct {
+//		Acc   *Account
+//		Label string
+//
+// 获取钱包的地址列表
 func (wallet *Wallet) ProcGetAccountList(req *types.ReqAccountList) (*types.WalletAccounts, error) {
 	wallet.mtx.Lock()
 	defer wallet.mtx.Unlock()
@@ -253,19 +270,24 @@ func makeAccountWithoutBalance(accountStores []*types.WalletAccountStore) (*type
 }
 
 // ProcCreateNewAccount 处理创建新账号
-//input:
-//type ReqNewAccount struct {
-//	Label string
-//output:
-//type WalletAccount struct {
-//	Acc   *Account
-//	Label string
-//type Account struct {
-//	Currency int32
-//	Balance  int64
-//	Frozen   int64
-//	Addr     string
-//创建一个新的账户
+// input:
+//
+//	type ReqNewAccount struct {
+//		Label string
+//
+// output:
+//
+//	type WalletAccount struct {
+//		Acc   *Account
+//		Label string
+//
+//	type Account struct {
+//		Currency int32
+//		Balance  int64
+//		Frozen   int64
+//		Addr     string
+//
+// 创建一个新的账户
 func (wallet *Wallet) ProcCreateNewAccount(Label *types.ReqNewAccount) (*types.WalletAccount, error) {
 	wallet.mtx.Lock()
 	defer wallet.mtx.Unlock()
@@ -318,11 +340,7 @@ func (wallet *Wallet) ProcCreateNewAccount(Label *types.ReqNewAccount) (*types.W
 			seedlog.Error("ProcCreateNewAccount PrivkeyToPub", "err", err)
 			return nil, types.ErrPrivkeyToPub
 		}
-		addr, err = bipwallet.PubToAddress(pub)
-		if err != nil {
-			seedlog.Error("ProcCreateNewAccount PubToAddress", "err", err)
-			return nil, types.ErrPrivkeyToPub
-		}
+		addr = address.PubKeyToAddr(Label.GetAddressID(), pub)
 		//通过新生成的账户地址查询钱包数据库，如果查询返回的账户信息是空，
 		//说明新生成的账户没有被使用，否则继续使用下一个index生成私钥对
 		account, err := wallet.walletStore.GetAccountByAddr(addr)
@@ -417,19 +435,24 @@ func (wallet *Wallet) ProcNewRandAccount(req *types.GenSeedLang) (*types.Account
 }
 
 // ProcWalletTxList 处理获取钱包交易列表
-//input:
-//type ReqWalletTransactionList struct {
-//	FromTx []byte
-//	Count  int32
-//output:
-//type WalletTxDetails struct {
-//	TxDetails []*WalletTxDetail
-//type WalletTxDetail struct {
-//	Tx      *Transaction
-//	Receipt *ReceiptData
-//	Height  int64
-//	Index   int64
-//获取所有钱包的交易记录
+// input:
+//
+//	type ReqWalletTransactionList struct {
+//		FromTx []byte
+//		Count  int32
+//
+// output:
+//
+//	type WalletTxDetails struct {
+//		TxDetails []*WalletTxDetail
+//
+//	type WalletTxDetail struct {
+//		Tx      *Transaction
+//		Receipt *ReceiptData
+//		Height  int64
+//		Index   int64
+//
+// 获取所有钱包的交易记录
 func (wallet *Wallet) ProcWalletTxList(TxList *types.ReqWalletTransactionList) (*types.WalletTxDetails, error) {
 	wallet.mtx.Lock()
 	defer wallet.mtx.Unlock()
@@ -459,15 +482,19 @@ func (wallet *Wallet) ProcWalletTxList(TxList *types.ReqWalletTransactionList) (
 }
 
 // ProcImportPrivKey 处理导入私钥
-//input:
-//type ReqWalletImportPrivKey struct {
-//	Privkey string
-//	Label   string
-//output:
-//type WalletAccount struct {
-//	Acc   *Account
-//	Label string
-//导入私钥，并且同时会导入交易
+// input:
+//
+//	type ReqWalletImportPrivKey struct {
+//		Privkey string
+//		Label   string
+//
+// output:
+//
+//	type WalletAccount struct {
+//		Acc   *Account
+//		Label string
+//
+// 导入私钥，并且同时会导入交易
 func (wallet *Wallet) ProcImportPrivKey(PrivKey *types.ReqWalletImportPrivkey) (*types.WalletAccount, error) {
 	wallet.mtx.Lock()
 	defer wallet.mtx.Unlock()
@@ -507,11 +534,7 @@ func (wallet *Wallet) procImportPrivKey(PrivKey *types.ReqWalletImportPrivkey) (
 		return nil, types.ErrPrivkeyToPub
 	}
 
-	addr, err := bipwallet.PubToAddress(pub)
-	if err != nil {
-		seedlog.Error("ProcImportPrivKey PrivkeyToPub", "err", err)
-		return nil, types.ErrPrivkeyToPub
-	}
+	addr := address.PubKeyToAddr(PrivKey.GetAddressID(), pub)
 
 	//对私钥加密
 	Encryptered := wcom.CBCEncrypterPrivkey([]byte(wallet.Password), privkeybyte)
@@ -561,16 +584,20 @@ func (wallet *Wallet) procImportPrivKey(PrivKey *types.ReqWalletImportPrivkey) (
 }
 
 // ProcSendToAddress 响应发送到地址
-//input:
-//type ReqWalletSendToAddress struct {
-//	From   string
-//	To     string
-//	Amount int64
-//	Note   string
-//output:
-//type ReplyHash struct {
-//	Hashe []byte
-//发送一笔交易给对方地址，返回交易hash
+// input:
+//
+//	type ReqWalletSendToAddress struct {
+//		From   string
+//		To     string
+//		Amount int64
+//		Note   string
+//
+// output:
+//
+//	type ReplyHash struct {
+//		Hashe []byte
+//
+// 发送一笔交易给对方地址，返回交易hash
 func (wallet *Wallet) ProcSendToAddress(SendToAddress *types.ReqWalletSendToAddress) (*types.ReplyHash, error) {
 	wallet.mtx.Lock()
 	defer wallet.mtx.Unlock()
@@ -638,13 +665,19 @@ func (wallet *Wallet) ProcSendToAddress(SendToAddress *types.ReqWalletSendToAddr
 	if err != nil {
 		return nil, err
 	}
-	return wallet.sendToAddress(priv, addrto, amount, note, SendToAddress.IsToken, SendToAddress.TokenSymbol)
+	addressID := address.GetDefaultAddressID()
+	if common.IsHex(addrs[0]) {
+		addressID = eth.ID
+	}
+	return wallet.sendToAddress(priv, addressID, addrto, amount, note, SendToAddress.IsToken, SendToAddress.TokenSymbol)
 }
 
 // ProcWalletSetFee 处理设置手续费
-//type ReqWalletSetFee struct {
-//	Amount int64
-//设置钱包默认的手续费
+//
+//	type ReqWalletSetFee struct {
+//		Amount int64
+//
+// 设置钱包默认的手续费
 func (wallet *Wallet) ProcWalletSetFee(WalletSetFee *types.ReqWalletSetFee) error {
 	if WalletSetFee.Amount < wallet.minFee {
 		walletlog.Error("ProcWalletSetFee err!", "Amount", WalletSetFee.Amount, "MinFee", wallet.minFee)
@@ -661,15 +694,19 @@ func (wallet *Wallet) ProcWalletSetFee(WalletSetFee *types.ReqWalletSetFee) erro
 }
 
 // ProcWalletSetLabel 处理设置账号标签
-//input:
-//type ReqWalletSetLabel struct {
-//	Addr  string
-//	Label string
-//output:
-//type WalletAccount struct {
-//	Acc   *Account
-//	Label string
-//设置某个账户的标签
+// input:
+//
+//	type ReqWalletSetLabel struct {
+//		Addr  string
+//		Label string
+//
+// output:
+//
+//	type WalletAccount struct {
+//		Acc   *Account
+//		Label string
+//
+// 设置某个账户的标签
 func (wallet *Wallet) ProcWalletSetLabel(SetLabel *types.ReqWalletSetLabel) (*types.WalletAccount, error) {
 	wallet.mtx.Lock()
 	defer wallet.mtx.Unlock()
@@ -712,13 +749,17 @@ func (wallet *Wallet) ProcWalletSetLabel(SetLabel *types.ReqWalletSetLabel) (*ty
 }
 
 // ProcMergeBalance 处理
-//input:
-//type ReqWalletMergeBalance struct {
-//	To string
-//output:
-//type ReplyHashes struct {
-//	Hashes [][]byte
-//合并所有的balance 到一个地址
+// input:
+//
+//	type ReqWalletMergeBalance struct {
+//		To string
+//
+// output:
+//
+//	type ReplyHashes struct {
+//		Hashes [][]byte
+//
+// 合并所有的balance 到一个地址
 func (wallet *Wallet) ProcMergeBalance(MergeBalance *types.ReqWalletMergeBalance) (*types.ReplyHashes, error) {
 	wallet.mtx.Lock()
 	defer wallet.mtx.Unlock()
@@ -758,7 +799,7 @@ func (wallet *Wallet) ProcMergeBalance(MergeBalance *types.ReqWalletMergeBalance
 		walletlog.Error("ProcMergeBalance", "AccStores", len(WalletAccStores), "accounts", len(accounts))
 	}
 	//通过privkey生成一个pubkey然后换算成对应的addr
-	cr, err := crypto.New(types.GetSignName("", wallet.SignType), crypto.WithNewOptionEnableCheck(wallet.lastHeader.GetHeight()))
+	cr, err := crypto.Load(types.GetSignName("", wallet.SignType), wallet.lastHeader.GetHeight())
 	if err != nil {
 		walletlog.Error("ProcMergeBalance", "err", err)
 		return nil, err
@@ -841,11 +882,13 @@ func (wallet *Wallet) ProcMergeBalance(MergeBalance *types.ReqWalletMergeBalance
 }
 
 // ProcWalletSetPasswd 处理钱包的保存密码
-//input:
-//type ReqWalletSetPasswd struct {
-//	Oldpass string
-//	Newpass string
-//设置或者修改密码
+// input:
+//
+//	type ReqWalletSetPasswd struct {
+//		Oldpass string
+//		Newpass string
+//
+// 设置或者修改密码
 func (wallet *Wallet) ProcWalletSetPasswd(Passwd *types.ReqWalletSetPasswd) error {
 	wallet.mtx.Lock()
 	defer wallet.mtx.Unlock()
@@ -941,7 +984,7 @@ func (wallet *Wallet) ProcWalletSetPasswd(Passwd *types.ReqWalletSetPasswd) erro
 	return nil
 }
 
-//ProcWalletLock 锁定钱包
+// ProcWalletLock 锁定钱包
 func (wallet *Wallet) ProcWalletLock() error {
 	//判断钱包是否已保存seed
 	has, err := wallet.walletStore.HasSeed()
@@ -957,11 +1000,13 @@ func (wallet *Wallet) ProcWalletLock() error {
 }
 
 // ProcWalletUnLock 处理钱包解锁
-//input:
-//type WalletUnLock struct {
-//	Passwd  string
-//	Timeout int64
-//解锁钱包Timeout时间，超时后继续锁住
+// input:
+//
+//	type WalletUnLock struct {
+//		Passwd  string
+//		Timeout int64
+//
+// 解锁钱包Timeout时间，超时后继续锁住
 func (wallet *Wallet) ProcWalletUnLock(WalletUnLock *types.WalletUnLock) error {
 	wallet.mtx.Lock()
 	defer wallet.mtx.Unlock()
@@ -1000,7 +1045,7 @@ func (wallet *Wallet) ProcWalletUnLock(WalletUnLock *types.WalletUnLock) error {
 
 }
 
-//解锁超时处理，需要区分整个钱包的解锁或者只挖矿的解锁
+// 解锁超时处理，需要区分整个钱包的解锁或者只挖矿的解锁
 func (wallet *Wallet) resetTimeout(Timeout int64) {
 	if wallet.timeout == nil {
 		wallet.timeout = time.AfterFunc(time.Second*time.Duration(Timeout), func() {
@@ -1012,7 +1057,7 @@ func (wallet *Wallet) resetTimeout(Timeout int64) {
 	}
 }
 
-//ProcWalletAddBlock wallet模块收到blockchain广播的addblock消息，需要解析钱包相关的tx并存储到db中
+// ProcWalletAddBlock wallet模块收到blockchain广播的addblock消息，需要解析钱包相关的tx并存储到db中
 func (wallet *Wallet) ProcWalletAddBlock(block *types.BlockDetail) {
 	if block == nil {
 		walletlog.Error("ProcWalletAddBlock input para is nil!")
@@ -1034,11 +1079,7 @@ func (wallet *Wallet) ProcWalletAddBlock(block *types.BlockDetail) {
 				continue
 			}
 			if len(wtxdetail.Fromaddr) > 0 {
-				txdetailbyte, err := proto.Marshal(wtxdetail)
-				if err != nil {
-					walletlog.Error("ProcWalletAddBlock", "Marshal txdetail error", err, "Height", block.Block.Height, "index", index)
-					continue
-				}
+				txdetailbyte := types.Encode(wtxdetail)
 				blockheight := block.Block.Height*maxTxNumPerBlock + int64(index)
 				heightstr := fmt.Sprintf("%018d", blockheight)
 				key := wcom.CalcTxKey(heightstr)
@@ -1047,9 +1088,6 @@ func (wallet *Wallet) ProcWalletAddBlock(block *types.BlockDetail) {
 
 		} else { // 默认的执行器类型处理
 			// TODO: 钱包基础功能模块，将会重新建立一个处理策略，将钱包变成一个容器
-			//获取from地址
-			pubkey := block.Block.Txs[index].Signature.GetPubkey()
-			addr := address.PubKeyToAddress(pubkey)
 			param := &buildStoreWalletTxDetailParam{
 				tokenname:  "",
 				block:      block,
@@ -1061,12 +1099,12 @@ func (wallet *Wallet) ProcWalletAddBlock(block *types.BlockDetail) {
 				//utxos:      nil,
 			}
 			//from addr
-			fromaddress := addr.String()
-			param.senderRecver = fromaddress
-			if len(fromaddress) != 0 && wallet.AddrInWallet(fromaddress) {
+			fromAddr := tx.From()
+			param.senderRecver = fromAddr
+			if len(fromAddr) != 0 && wallet.AddrInWallet(fromAddr) {
 				param.sendRecvFlag = sendTx
 				wallet.buildAndStoreWalletTxDetail(param)
-				walletlog.Debug("ProcWalletAddBlock", "fromaddress", fromaddress)
+				walletlog.Debug("ProcWalletAddBlock", "fromAddr", fromAddr)
 				continue
 			}
 			//toaddr获取交易中真实的接收地址，主要是针对para
@@ -1090,7 +1128,6 @@ func (wallet *Wallet) ProcWalletAddBlock(block *types.BlockDetail) {
 	}
 }
 
-//
 type buildStoreWalletTxDetailParam struct {
 	tokenname    string
 	block        *types.BlockDetail
@@ -1121,23 +1158,19 @@ func (wallet *Wallet) buildAndStoreWalletTxDetail(param *buildStoreWalletTxDetai
 		txdetail.ActionName = txdetail.Tx.ActionName()
 		txdetail.Amount, Err = param.tx.Amount()
 		if Err != nil {
-			walletlog.Error("buildAndStoreWalletTxDetail Amount err", "Height", param.block.Block.Height, "index", param.index)
+			walletlog.Debug("buildAndStoreWalletTxDetail Amount err", "Height", param.block.Block.Height, "index", param.index)
 		}
 		txdetail.Fromaddr = param.senderRecver
 		//txdetail.Spendrecv = param.utxos
 
-		txdetailbyte, err := proto.Marshal(&txdetail)
-		if err != nil {
-			walletlog.Error("buildAndStoreWalletTxDetail Marshal txdetail err", "Height", param.block.Block.Height, "index", param.index)
-			return
-		}
+		txdetailbyte := types.Encode(&txdetail)
 		param.newbatch.Set(key, txdetailbyte)
 	} else {
 		param.newbatch.Delete(wcom.CalcTxKey(heightstr))
 	}
 }
 
-//ProcWalletDelBlock wallet模块收到blockchain广播的delblock消息，需要解析钱包相关的tx并存db中删除
+// ProcWalletDelBlock wallet模块收到blockchain广播的delblock消息，需要解析钱包相关的tx并存db中删除
 func (wallet *Wallet) ProcWalletDelBlock(block *types.BlockDetail) {
 	if block == nil {
 		walletlog.Error("ProcWalletDelBlock input para is nil!")
@@ -1168,10 +1201,8 @@ func (wallet *Wallet) ProcWalletDelBlock(block *types.BlockDetail) {
 		} else { // 默认的合约处理流程
 			// TODO:将钱包基础功能移动到专属钱包基础业务的模块中，将钱包模块变成容器
 			//获取from地址
-			pubkey := tx.Signature.GetPubkey()
-			addr := address.PubKeyToAddress(pubkey)
-			fromaddress := addr.String()
-			if len(fromaddress) != 0 && wallet.AddrInWallet(fromaddress) {
+			fromAddr := tx.From()
+			if len(fromAddr) != 0 && wallet.AddrInWallet(fromAddr) {
 				newbatch.Delete(wcom.CalcTxKey(heightstr))
 				continue
 			}
@@ -1229,11 +1260,7 @@ func (wallet *Wallet) GetTxDetailByHashs(ReqHashes *types.ReqHashes) {
 		txdetail.Fromaddr = txdetal.GetFromaddr()
 		txdetail.ActionName = txdetal.GetTx().ActionName()
 
-		txdetailbyte, err := proto.Marshal(&txdetail)
-		if err != nil {
-			walletlog.Error("GetTxDetailByHashs Marshal txdetail err", "Height", height, "index", txindex)
-			return
-		}
+		txdetailbyte := types.Encode(&txdetail)
 		newbatch.Set(wcom.CalcTxKey(heightstr), txdetailbyte)
 	}
 	err = newbatch.Write()
@@ -1242,7 +1269,7 @@ func (wallet *Wallet) GetTxDetailByHashs(ReqHashes *types.ReqHashes) {
 	}
 }
 
-//生成一个随机的seed种子, 目前支持英文单词和简体中文
+// 生成一个随机的seed种子, 目前支持英文单词和简体中文
 func (wallet *Wallet) genSeed(lang int32) (*types.ReplySeed, error) {
 	seed, err := CreateSeed("", lang)
 	if err != nil {
@@ -1259,7 +1286,7 @@ func (wallet *Wallet) GenSeed(lang int32) (*types.ReplySeed, error) {
 	return wallet.genSeed(lang)
 }
 
-//GetSeed 获取seed种子, 通过钱包密码
+// GetSeed 获取seed种子, 通过钱包密码
 func (wallet *Wallet) GetSeed(password string) (string, error) {
 	wallet.mtx.Lock()
 	defer wallet.mtx.Unlock()
@@ -1267,7 +1294,7 @@ func (wallet *Wallet) GetSeed(password string) (string, error) {
 	return wallet.getSeed(password)
 }
 
-//获取seed种子, 通过钱包密码
+// 获取seed种子, 通过钱包密码
 func (wallet *Wallet) getSeed(password string) (string, error) {
 	ok, err := wallet.checkWalletStatus()
 	if !ok {
@@ -1287,7 +1314,7 @@ func (wallet *Wallet) SaveSeed(password string, seed string) (bool, error) {
 	return wallet.saveSeed(password, seed)
 }
 
-//保存seed种子到数据库中, 并通过钱包密码加密, 钱包起来首先要设置seed
+// 保存seed种子到数据库中, 并通过钱包密码加密, 钱包起来首先要设置seed
 func (wallet *Wallet) saveSeed(password string, seed string) (bool, error) {
 	wallet.mtx.Lock()
 	defer wallet.mtx.Unlock()
@@ -1359,7 +1386,7 @@ func (wallet *Wallet) saveSeed(password string, seed string) (bool, error) {
 	return true, nil
 }
 
-//ProcDumpPrivkey 获取地址对应的私钥
+// ProcDumpPrivkey 获取地址对应的私钥
 func (wallet *Wallet) ProcDumpPrivkey(addr string) (string, error) {
 	wallet.mtx.Lock()
 	defer wallet.mtx.Unlock()
@@ -1373,15 +1400,15 @@ func (wallet *Wallet) ProcDumpPrivkey(addr string) (string, error) {
 		return "", types.ErrInvalidParam
 	}
 
-	priv, err := wallet.getPrivKeyByAddr(addr)
+	priv, err := wallet.getPrivKeyFromStore(addr)
 	if err != nil {
+		walletlog.Error("ProcDumpPrivkey", "getPrivKeyFromStore err", err)
 		return "", err
 	}
-	return common.ToHex(priv.Bytes()), nil
-	//return strings.ToUpper(common.ToHex(priv.Bytes())), nil
+	return common.ToHex(priv), nil
 }
 
-//收到其他模块上报的系统有致命性故障，需要通知前端
+// 收到其他模块上报的系统有致命性故障，需要通知前端
 func (wallet *Wallet) setFatalFailure(reportErrEvent *types.ReportErrEvent) {
 
 	walletlog.Error("setFatalFailure", "reportErrEvent", reportErrEvent.String())
@@ -1394,7 +1421,7 @@ func (wallet *Wallet) getFatalFailure() int32 {
 	return atomic.LoadInt32(&wallet.fatalFailureFlag)
 }
 
-//密码合法性校验,密码长度在8-30位之间。必须是数字+字母的组合
+// 密码合法性校验,密码长度在8-30位之间。必须是数字+字母的组合
 func isValidPassWord(password string) bool {
 	pwLen := len(password)
 	if pwLen < 8 || pwLen > 30 {
@@ -1559,7 +1586,7 @@ func (wallet *Wallet) createNewAccountByIndex(index uint32) (string, error) {
 	return privkeyhex, nil
 }
 
-//isValidIndex校验index的合法性
+// isValidIndex校验index的合法性
 func isValidIndex(index uint32) bool {
 	if types.AirDropMinIndex <= index && index <= types.AirDropMaxIndex {
 		return true
@@ -1567,7 +1594,7 @@ func isValidIndex(index uint32) bool {
 	return false
 }
 
-//ProcDumpPrivkeysFile 获取全部私钥保存到文件
+// ProcDumpPrivkeysFile 获取全部私钥保存到文件
 func (wallet *Wallet) ProcDumpPrivkeysFile(fileName, passwd string) error {
 	_, err := os.Stat(fileName)
 	if err == nil {
@@ -1623,11 +1650,13 @@ func (wallet *Wallet) ProcDumpPrivkeysFile(fileName, passwd string) error {
 }
 
 // ProcImportPrivkeysFile 处理导入私钥
-//input:
-//type  struct {
-//	fileName string
-//  passwd   string
-//导入私钥，并且同时会导入交易
+// input:
+//
+//	type  struct {
+//		fileName string
+//	 passwd   string
+//
+// 导入私钥，并且同时会导入交易
 func (wallet *Wallet) ProcImportPrivkeysFile(fileName, passwd string) error {
 	if _, err := os.Stat(fileName); os.IsNotExist(err) {
 		walletlog.Error("ProcImportPrivkeysFile file is not exist!", "fileName", fileName)

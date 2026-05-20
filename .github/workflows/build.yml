@@ -3,17 +3,14 @@ on: [push,pull_request]
 
 jobs:
   check_fmt:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
-      - name: Set up Golang
-        uses: actions/setup-go@v2
-        with:
-          go-version: 1.14
-        id: go
-      - name: checkout
-        uses: actions/checkout@v2
+      - uses: actions/checkout@v3
         with:
           fetch-depth: 0
+      - uses: actions/setup-go@v3
+        with:
+          go-version-file: 'go.mod'
 
       - name: Intsall Golangci-lint
         run: |
@@ -21,10 +18,10 @@ jobs:
           # TODO: this will hopefully be fixed by
           # https://github.com/actions/setup-go/issues/14
           export PATH=${PATH}:`go env GOPATH`/bin
-          go get -u golang.org/x/tools/cmd/goimports
-          go get github.com/golangci/golangci-lint/cmd/golangci-lint@v1.18.0
-          go get -u mvdan.cc/sh/cmd/shfmt
-          go get -u mvdan.cc/sh/cmd/gosh
+          go install golang.org/x/tools/cmd/goimports@v0.24.0
+          go install github.com/golangci/golangci-lint/cmd/golangci-lint@v1.55.2
+          go install mvdan.cc/sh/v3/cmd/shfmt@v3.7.0
+          go install mvdan.cc/sh/v3/cmd/gosh@v3.7.0
 
       - name: Lint
         run: |
@@ -34,17 +31,16 @@ jobs:
 
   unit-test:
     name: unit-test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
-      - name: Set up Golang
-        uses: actions/setup-go@v2
+      - uses: actions/checkout@v3
         with:
-          go-version: 1.14
-        id: go
+          fetch-depth: 0
+      - uses: actions/setup-go@v3
+        with:
+          go-version-file: 'go.mod'
       - name: set go env
         run: export PATH=${PATH}:`go env GOPATH`/bin
-      - name: checkout
-        uses: actions/checkout@v2
       - name: unit-test
         run: |
           sudo sysctl -w net.core.rmem_max=2500000
@@ -52,43 +48,81 @@ jobs:
 
   coverage:
     name: coverage
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
-      - name: Set up Golang
-        uses: actions/setup-go@v2
+      - uses: actions/checkout@v3
         with:
-          go-version: 1.14
-        id: go
+          fetch-depth: 0
+      - uses: actions/setup-go@v3
+        with:
+          go-version-file: 'go.mod'
       - name: set go env
         run: export PATH=${PATH}:`go env GOPATH`/bin
-      - name: checkout
-        uses: actions/checkout@v2
       - name: ut coverage
         run: |
           sudo sysctl -w net.core.rmem_max=2500000
           make coverage
-      - name: cover report
-        if: success()
-        run: bash <(curl -s https://codecov.io/bash)
+
+  build-with-latest-stable-go:
+    strategy:
+      matrix:
+        os: [ ubuntu-22.04, macos-14 ]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v3
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v3
+        with:
+          go-version: '1.20'
+      - run: |
+          go env
+          make build
+
 
   deploy:
     name: deploy
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
     steps:
-      - name: Set up Golang
-        uses: actions/setup-go@v2
+      - uses: actions/checkout@v3
         with:
-          go-version: 1.14
-        id: go
+          fetch-depth: 0
+      - uses: actions/setup-go@v3
+        with:
+          go-version-file: 'go.mod'
       - name: set go env
         run: export PATH=${PATH}:`go env GOPATH`/bin
-      - name: checkout
-        uses: actions/checkout@v2
       - name: deploy
         run: |
           make build_ci
           make autotest dapp=all
           make docker-compose && make docker-compose-down
 
+  test-goarch-386:
+    name: Run test cases with GOARCH=386
+    runs-on: ubuntu-22.04
 
+    steps:
+      - uses: actions/checkout@v3
+      - uses: actions/setup-go@v3
+        with:
+          go-version-file: 'go.mod'
 
+      - name: Build
+        run: make build
+        env:
+          GOARCH: 386
+
+  test-gg18-integration:
+    name: Run test cases for gg18
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v3
+      - uses: actions/setup-go@v3
+        with:
+          go-version-file: 'go.mod'
+      - name: Run test cases for gg18
+        run: |
+          sudo sysctl -w net.core.rmem_max=2500000
+          cd system/crypto/tss/gg18
+          go test -race -v -run ^TestGG18_4Node$ .

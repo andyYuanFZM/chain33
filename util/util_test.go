@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/33cn/chain33/common/merkle"
+
 	"strings"
 
 	"github.com/33cn/chain33/common"
@@ -67,7 +69,7 @@ func TestResetDatadir(t *testing.T) {
 
 func TestHexToPrivkey(t *testing.T) {
 	key := HexToPrivkey("4257D8692EF7FE13C68B65D6A52F03933DB2FA5CE8FAF210B5B8B80C721CED01")
-	addr := address.PubKeyToAddress(key.PubKey().Bytes()).String()
+	addr := address.PubKeyToAddr(address.DefaultID, key.PubKey().Bytes())
 	assert.Equal(t, addr, "12qyocayNF7Lv6C9qW4avxs2E7U41fKSfv")
 }
 
@@ -276,8 +278,9 @@ func (t *testClient) Wait(in *queue.Message) (*queue.Message, error) {
 
 func TestExecBlock(t *testing.T) {
 	str := types.GetDefaultCfgstring()
-	new := strings.Replace(str, "Title=\"local\"", "Title=\"chain33\"", 1)
-	cfg := types.NewChain33Config(new)
+	str = strings.Replace(str, "Title=\"local\"", "Title=\"chain33\"", 1)
+	str += "\n[fork.sub.coins]\nEnable=0\nForkFriendExecer=0"
+	cfg := types.NewChain33Config(types.MergeCfg(types.ReadFile("../cmd/chain33/chain33.system.fork.toml"), str))
 	client := &testClient{}
 	client.On("Send", mock.Anything, mock.Anything).Return(nil)
 	client.On("GetConfig", mock.Anything).Return(cfg)
@@ -288,8 +291,16 @@ func TestExecBlock(t *testing.T) {
 	txs = append(txs, tx)
 	//EventExecTxList returned 2 txs' receipt
 	txs = append(txs, tx)
-	_, _, err := ExecBlock(client, nil, &types.Block{Txs: txs}, false, true, false)
+	txHashes := [][]byte{tx.Hash(), tx.Hash()}
+	wrongTxHash := merkle.GetMerkleRoot(txHashes)
+	block := &types.Block{Txs: txs}
+	block.TxHash = wrongTxHash
+	_, _, err := ExecBlock(client, nil, block, true, true, false)
+	assert.Equal(t, types.ErrBlockExec, err)
+	_, _, err = ExecBlock(client, nil, block, false, true, false)
 	assert.NoError(t, err)
+	assert.NotEqual(t, wrongTxHash, block.TxHash)
+	assert.Equal(t, tx.Hash(), block.TxHash)
 }
 
 func TestExecBlockUpgrade(t *testing.T) {
@@ -356,5 +367,6 @@ func TestReportErrEventToFront(t *testing.T) {
 	client := &testClient{}
 	client.On("SendTimeout", mock.Anything, mock.Anything, mock.Anything).Return(nil)
 	client.On("WaitTimeout", mock.Anything, mock.Anything).Return(&queue.Message{}, nil)
+	client.On("GetConfig").Return(&types.Chain33Config{})
 	ReportErrEventToFront(logger, client, "from", "to", errors.New("test"))
 }

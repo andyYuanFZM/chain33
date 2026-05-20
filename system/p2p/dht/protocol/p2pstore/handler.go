@@ -9,9 +9,9 @@ import (
 	"github.com/33cn/chain33/system/p2p/dht/protocol"
 	types2 "github.com/33cn/chain33/system/p2p/dht/types"
 	"github.com/33cn/chain33/types"
-	"github.com/libp2p/go-libp2p-core/network"
-	"github.com/libp2p/go-libp2p-core/peer"
 	kb "github.com/libp2p/go-libp2p-kbucket"
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
 )
 
 func (p *Protocol) handleStreamRequestPeerInfoForChunk(stream network.Stream) {
@@ -227,7 +227,7 @@ func (p *Protocol) handleStreamPeerAddr(req *types.P2PRequest, res *types.P2PRes
 	return nil
 }
 
-//TODO:
+// TODO:
 // Deprecated:
 func (p *Protocol) handleStreamIsFullNode(resp *types.P2PResponse) error {
 	resp.Response = &types.P2PResponse_NodeInfo{
@@ -241,21 +241,16 @@ func (p *Protocol) handleStreamIsFullNode(resp *types.P2PResponse) error {
 
 func (p *Protocol) handleStreamFetchShardPeers(req *types.P2PRequest, res *types.P2PResponse) error {
 	reqPeers := req.GetRequest().(*types.P2PRequest_ReqPeers).ReqPeers
-	count := int(reqPeers.Count)
-	if count <= 0 {
-		count = 200
+	var peers []peer.ID
+	if reqPeers.Count == 0 {
+		peers = p.getExtendRoutingTable().ListPeers()
+	} else if reqPeers.ReferKey == nil {
+		peers = p.getExtendRoutingTable().NearestPeers(kb.ConvertPeerID(p.Host.ID()), int(reqPeers.Count))
+	} else {
+		peers = p.getExtendRoutingTable().NearestPeers(genDHTID(reqPeers.ReferKey), int(reqPeers.Count))
 	}
-	peers := p.RoutingTable.NearestPeers(genDHTID(reqPeers.ReferKey), p.RoutingTable.Size())
-	var activePeers []peer.ID
+
 	for _, pid := range peers {
-		if p.PeerInfoManager.PeerHeight(pid)+512 > p.PeerInfoManager.PeerHeight(p.Host.ID()) {
-			activePeers = append(activePeers, pid)
-		}
-		if len(activePeers) >= count {
-			break
-		}
-	}
-	for _, pid := range activePeers {
 		var addrs [][]byte
 		for _, addr := range p.Host.Peerstore().Addrs(pid) {
 			addrs = append(addrs, addr.Bytes())
@@ -310,7 +305,7 @@ func (p *Protocol) handleStreamFetchChunk(stream network.Stream) {
 	atomic.AddInt64(&p.concurrency, 1)
 	defer atomic.AddInt64(&p.concurrency, -1)
 	//分片节点模式,检查本地是否存在
-	bodys, err := p.getChunkBlock(param)
+	bodys, err := p.loadChunk(param)
 	if err != nil {
 		res.Error = err.Error()
 		return
@@ -382,7 +377,7 @@ func (p *Protocol) handleStreamGetChunkRecord(req *types.P2PRequest, res *types.
 	return nil
 }
 
-//handleEventNotifyStoreChunk handles notification of blockchain,
+// handleEventNotifyStoreChunk handles notification of blockchain,
 // store chunk if this node is the nearest *count* node in the local routing table.
 func (p *Protocol) handleEventNotifyStoreChunk(m *queue.Message) {
 	req := m.GetData().(*types.ChunkInfoMsg)
@@ -402,11 +397,11 @@ func (p *Protocol) handleEventNotifyStoreChunk(m *queue.Message) {
 
 	//如果本节点是扩展路由表中距离该chunk最近的 `Percentage` 节点之一，则保存数据；否则不需要保存数据
 	extendRoutingTable := p.getExtendRoutingTable()
-	pids := extendRoutingTable.NearestPeers(genDHTID(req.ChunkHash), 100)
-	if len(pids) > 0 && kb.Closer(pids[len(pids)*p.SubConfig.Percentage/100], p.Host.ID(), genChunkNameSpaceKey(req.ChunkHash)) {
+	pids := extendRoutingTable.NearestPeers(genDHTID(req.ChunkHash), extendRoutingTable.Size())
+	if len(pids) > 0 && kb.Closer(pids[(len(pids)-1)*p.SubConfig.Percentage/100], p.Host.ID(), genChunkNameSpaceKey(req.ChunkHash)) {
 		return
 	}
-	log.Info("handleEventNotifyStoreChunk", "local nearest peer", p.Host.ID(), "chunk hash", hex.EncodeToString(req.ChunkHash))
+	log.Info("handleEventNotifyStoreChunk", "peers count", len(pids), "chunk hash", hex.EncodeToString(req.ChunkHash), "start", req.Start, "end", req.End)
 	if err = p.storeChunk(req); err != nil {
 		log.Error("HandleEventNotifyStoreChunk", "storeChunk error", err, "chunk hash", hex.EncodeToString(req.ChunkHash), "start", req.Start, "end", req.End)
 	}
@@ -414,44 +409,18 @@ func (p *Protocol) handleEventNotifyStoreChunk(m *queue.Message) {
 
 func (p *Protocol) handleEventGetChunkBlock(m *queue.Message) {
 	req := m.GetData().(*types.ChunkInfoMsg)
-	bodys, _, err := p.getChunk(req)
+	var blocks *types.Blocks
+	var err error
+	defer func() {
+		m.Reply(p.QueueClient.NewMessage("", 0, &types.Reply{IsOk: err == nil}))
+	}()
+	blocks, err = p.getBlocks(req)
 	if err != nil {
-		log.Error("GetChunkBlock", "chunk hash", hex.EncodeToString(req.ChunkHash), "start", req.Start, "end", req.End, "error", err)
 		return
 	}
-	headers, _ := p.getHeaders(&types.ReqBlocks{Start: req.Start, End: req.End})
-	if headers == nil {
-		log.Error("GetBlockHeader", "error", types2.ErrNotFound)
-		return
-	}
-	if len(headers.Items) != len(bodys.Items) {
-		log.Error("GetBlockHeader", "error", types2.ErrLength, "header length", len(headers.Items), "body length", len(bodys.Items), "start", req.Start, "end", req.End)
-		return
-	}
-
-	var blockList []*types.Block
-	for index := range bodys.Items {
-		body := bodys.Items[index]
-		header := headers.Items[index]
-		block := &types.Block{
-			Version:    header.Version,
-			ParentHash: header.ParentHash,
-			TxHash:     header.TxHash,
-			StateHash:  header.StateHash,
-			Height:     header.Height,
-			BlockTime:  header.BlockTime,
-			Difficulty: header.Difficulty,
-			MainHash:   body.MainHash,
-			MainHeight: body.MainHeight,
-			Signature:  header.Signature,
-			Txs:        body.Txs,
-		}
-		blockList = append(blockList, block)
-	}
-	msg := p.QueueClient.NewMessage("blockchain", types.EventAddChunkBlock, &types.Blocks{Items: blockList})
+	msg := p.QueueClient.NewMessage("blockchain", types.EventAddChunkBlock, blocks)
 	err = p.QueueClient.Send(msg, false)
 	if err != nil {
-		log.Error("EventGetChunkBlock", "reply message error", err)
 		return
 	}
 	log.Info("GetChunkBlock", "chunk hash", hex.EncodeToString(req.ChunkHash), "start", req.Start, "end", req.End)
@@ -490,7 +459,7 @@ func (p *Protocol) handleEventGetHeaders(m *queue.Message) {
 		return
 	}
 	m.Reply(p.QueueClient.NewMessage("blockchain", types.EventReply, types.Reply{IsOk: true, Msg: []byte("ok")}))
-	headers, pid := p.getHeadersOld(req)
+	headers, pid := p.getHeaders(req)
 	if headers == nil || len(headers.Items) == 0 {
 		return
 	}

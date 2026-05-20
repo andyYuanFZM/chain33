@@ -2,6 +2,7 @@ package mempool
 
 import (
 	"strings"
+	"sync/atomic"
 
 	"github.com/33cn/chain33/common"
 	"github.com/33cn/chain33/queue"
@@ -16,7 +17,7 @@ func (mem *Mempool) reply() {
 		if m.Err() != nil {
 			m.Reply(mem.client.NewMessage("rpc", types.EventReply,
 				&types.Reply{IsOk: false, Msg: []byte(m.Err().Error())}))
-		} else { //TODO, rpc和p2p交易发送需要区分， rpc需要消息答复，p2p不需要
+		} else {
 			mem.sendTxToP2P(m.GetData().(types.TxGroup).Tx())
 			m.Reply(mem.client.NewMessage("rpc", types.EventReply, &types.Reply{IsOk: true, Msg: nil}))
 		}
@@ -24,6 +25,7 @@ func (mem *Mempool) reply() {
 }
 
 func (mem *Mempool) pipeLine() <-chan *queue.Message {
+
 	//check sign
 	step1 := func(data *queue.Message) *queue.Message {
 		if data.Err() != nil {
@@ -48,6 +50,7 @@ func (mem *Mempool) pipeLine() <-chan *queue.Message {
 	for i := 0; i < processNum; i++ {
 		chs2[i] = step(mem.done, out1, step2)
 	}
+
 	return merge(mem.done, chs2)
 }
 
@@ -110,7 +113,7 @@ func (mem *Mempool) eventProcess() {
 	}
 }
 
-//EventTx 初步筛选后存入mempool
+// EventTx 初步筛选后存入mempool
 func (mem *Mempool) eventTx(msg *queue.Message) {
 	if !mem.getSync() {
 		msg.Reply(mem.client.NewMessage("", types.EventReply, &types.Reply{Msg: []byte(types.ErrNotSync.Error())}))
@@ -195,16 +198,25 @@ func (mem *Mempool) addDelayTx(cache *delayTxCache, block *types.Block) {
 		}
 
 		action := &nty.NoneAction{}
-		if err := types.Decode(tx.Payload, action); err != nil || action.Ty != nty.TyCommitDelayTxAction ||
-			action.GetCommitDelayTx().GetDelayTx() == nil {
+		if err := types.Decode(tx.Payload, action); err != nil ||
+			action.Ty != nty.TyCommitDelayTxAction ||
+			len(action.GetCommitDelayTx().GetDelayTx()) <= 0 {
 			continue
 		}
 		commitInfo := action.GetCommitDelayTx()
+		tx := &types.Transaction{}
+		txByte, err := common.FromHex(commitInfo.GetDelayTx())
+		if err != nil || types.Decode(txByte, tx) != nil {
+			mlog.Error("addDelayTx", "txHash", common.ToHex(tx.Hash()),
+				"decode delay tx err", err)
+			continue
+		}
+
 		delayTx := &types.DelayTx{}
-		delayTx.Tx = commitInfo.GetDelayTx()
-		delayTx.EndDelayTime = commitInfo.RelativeDelayTime + block.GetBlockTime()
-		if commitInfo.IsBlockHeightDelayTime {
-			delayTx.EndDelayTime = commitInfo.RelativeDelayTime + block.GetHeight()
+		delayTx.Tx = tx
+		delayTx.EndDelayTime = commitInfo.GetRelativeDelayTime() + block.GetBlockTime()
+		if commitInfo.GetRelativeDelayTime() <= 0 {
+			delayTx.EndDelayTime = commitInfo.GetRelativeDelayHeight() + block.GetHeight()
 		}
 		if err := cache.addDelayTx(delayTx); err != nil {
 			mlog.Error("addDelayTx", "txHash", common.ToHex(tx.Hash()),
@@ -278,7 +290,7 @@ func (mem *Mempool) eventGetProperFee(msg *queue.Message) {
 
 func (mem *Mempool) checkSign(data *queue.Message) *queue.Message {
 	tx, ok := data.GetData().(types.TxGroup)
-	if ok && tx.CheckSign(mem.GetHeader().GetHeight()) {
+	if ok && tx.CheckSign(atomic.LoadInt64(&mem.currHeight)+1) {
 		return data
 	}
 	mlog.Error("wrong tx", "err", types.ErrSign)

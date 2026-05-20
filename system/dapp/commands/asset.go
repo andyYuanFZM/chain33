@@ -49,6 +49,7 @@ func addAssetBalanceFlags(cmd *cobra.Command) {
 	cmd.Flags().StringP("asset_exec", "", "coins", "the asset executor")
 	cmd.Flags().StringP("asset_symbol", "", "bty", "the asset symbol")
 	cmd.Flags().IntP("height", "", -1, "block height")
+	cmd.Flags().Int64P("precision", "p", -1, "coin precision length")
 }
 
 func assetBalance(cmd *cobra.Command, args []string) {
@@ -58,13 +59,12 @@ func assetBalance(cmd *cobra.Command, args []string) {
 	assetSymbol, _ := cmd.Flags().GetString("asset_symbol")
 	assetExec, _ := cmd.Flags().GetString("asset_exec")
 	height, _ := cmd.Flags().GetInt("height")
+	precision, _ := cmd.Flags().GetInt64("precision")
 
-	err := address.CheckAddress(addr)
+	err := address.CheckAddress(addr, -1)
 	if err != nil {
-		if err = address.CheckMultiSignAddress(addr); err != nil {
-			fmt.Fprintln(os.Stderr, types.ErrInvalidAddress)
-			return
-		}
+		fmt.Fprintln(os.Stderr, types.ErrInvalidAddress)
+		return
 	}
 	if execer == "" {
 		execer = assetExec
@@ -83,7 +83,7 @@ func assetBalance(cmd *cobra.Command, args []string) {
 			IsDetail: false,
 		}
 		var res rpcTypes.Headers
-		ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.GetHeaders", params, &res)
+		ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.GetHeaders", &params, &res)
 		_, err := ctx.RunResult()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -103,12 +103,18 @@ func assetBalance(cmd *cobra.Command, args []string) {
 		AssetSymbol: assetSymbol,
 	}
 	var res []*rpcTypes.Account
-	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.GetBalance", params, &res)
+	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.GetBalance", &params, &res)
 	ctx.SetResultCbExt(parseGetBalanceRes)
 	cfg, err := commandtypes.GetChainConfig(rpcLaddr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return
+	}
+	coinPrecision := int64(1) // max 1e8
+	for i := 0; precision > 0 && i < 8; precision-- {
+		coinPrecision *= 10
+		cfg.CoinPrecision = coinPrecision
+		i++
 	}
 	ctx.RunExt(cfg)
 }

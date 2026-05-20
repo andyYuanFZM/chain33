@@ -188,6 +188,43 @@ const (
 
 	//添加延时交易
 	EventAddDelayTx = 359
+
+	//添加节点到黑名单
+	EventAddBlacklist = 360
+	//删除节点中的黑名单
+	EventDelBlacklist = 361
+	//获取黑名单列表
+	EventShowBlacklist = 362
+
+	// 连接指定的节点
+	EventDialPeer = 363
+	//断开指定的节点
+	EventClosePeer = 364
+
+	EventPushBlock       = 365
+	EventPushBlockHeader = 366
+	EventPushTxReceipt   = 367
+	EventPushTxResult    = 368
+	EventPushEVM         = 369
+	//返回节点中最高的区块高度
+	EventHighestBlock = 370
+	EventGetEvmNonce  = 371
+
+	// EventForFinalizer 最终化共识一级消息类型
+	EventForFinalizer       = 372
+	EventSnowmanPreferBlk   = 373
+	EventSnowmanAcceptBlk   = 374
+	EventSnowmanLastChoice  = 375
+	EventSnowmanChits       = 376
+	EventSnowmanGetBlock    = 377
+	EventSnowmanPutBlock    = 378
+	EventSnowmanPullQuery   = 379
+	EventSnowmanPushQuery   = 380
+	EventSnowmanGetFailed   = 381
+	EventSnowmanQueryFailed = 382
+	EventSnowmanQueryChoice = 383
+	EventSnowmanResetEngine = 384
+	EventCryptoTssMsg       = 385
 )
 
 var eventName = map[int]string{
@@ -346,4 +383,30 @@ var eventName = map[int]string{
 	EventNetProtocols:               "EventNetProtocols",
 	EventCheckTxsExist:              "EventCheckTxsExist",
 	EventDeleteParaBlocks:           "EventDeleteParaBlocks",
+	EventAddBlacklist:               "EventAddBlacklist",
+	EventDelBlacklist:               "EventDelBlacklist",
+	EventShowBlacklist:              "EventShowBlacklist",
+	EventDialPeer:                   "EventDialPeer",
+	EventClosePeer:                  "EventClosePeer",
+	EventPushEVM:                    "EventPushEVM",
+	EventPushBlock:                  "EventPushBlock",
+	EventPushBlockHeader:            "EventPushBlockHeader",
+	EventPushTxReceipt:              "EventPushTxReceipt",
+	EventPushTxResult:               "EventPushTxResult",
+	EventHighestBlock:               "EventHighestBlock",
+	EventGetEvmNonce:                "EventGetEvmNonce",
+	EventForFinalizer:               "EventForFinalizer",
+	EventSnowmanPreferBlk:           "EventSnowmanPreferBlk",
+	EventSnowmanAcceptBlk:           "EventSnowmanAcceptBlk",
+	EventSnowmanLastChoice:          "EventSnowmanLastChoice",
+	EventSnowmanChits:               "EventSnowmanChits",
+	EventSnowmanGetBlock:            "EventSnowmanGetBlock",
+	EventSnowmanPutBlock:            "EventSnowmanPutBlock",
+	EventSnowmanPullQuery:           "EventSnowmanPullQuery",
+	EventSnowmanPushQuery:           "EventSnowmanPushQuery",
+	EventSnowmanGetFailed:           "EventSnowmanGetFailed",
+	EventSnowmanQueryFailed:         "EventSnowmanQueryFailed",
+	EventSnowmanQueryChoice:         "EventSnowmanQueryChoice",
+	EventSnowmanResetEngine:         "EventSnowmanResetEngine",
+	EventCryptoTssMsg:               "EventCryptoTssMsg",
 }

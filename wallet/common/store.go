@@ -16,14 +16,13 @@ import (
 	"github.com/33cn/chain33/common/log/log15"
 	"github.com/33cn/chain33/common/version"
 	"github.com/33cn/chain33/types"
-	"github.com/golang/protobuf/proto"
 )
 
 var (
 	storelog = log15.New("wallet", "store")
 )
 
-//AddrInfo 通过seed指定index创建的账户信息，目前主要用于空投地址
+// AddrInfo 通过seed指定index创建的账户信息，目前主要用于空投地址
 type AddrInfo struct {
 	Index  uint32 `json:"index,omitempty"`
 	Addr   string `json:"addr,omitempty"`
@@ -65,7 +64,7 @@ func (store *Store) GetBlockBatch(sync bool) db.Batch {
 	return store.blkBatch
 }
 
-//FreeBlockBatch free
+// FreeBlockBatch free
 func (store *Store) FreeBlockBatch() {
 	store.batchLock.Unlock()
 }
@@ -103,11 +102,7 @@ func (store *Store) GetAccountByte(update bool, addr string, account *types.Wall
 	}
 	account.TimeStamp = timestamp
 
-	accountbyte, err := proto.Marshal(account)
-	if err != nil {
-		storelog.Error("GetAccountByte", " proto.Marshal error", err)
-		return nil, types.ErrMarshal
-	}
+	accountbyte := types.Encode(account)
 	return accountbyte, nil
 }
 
@@ -154,9 +149,9 @@ func (store *Store) GetAccountByAddr(addr string) (*types.WalletAccountStore, er
 		}
 		return nil, types.ErrAddrNotExist
 	}
-	err = proto.Unmarshal(data, &account)
+	err = types.Decode(data, &account)
 	if err != nil {
-		storelog.Error("GetAccountByAddr", "proto.Unmarshal err:", err)
+		storelog.Error("GetAccountByAddr", "types.Decode err:", err)
 		return nil, types.ErrUnmarshal
 	}
 	return &account, nil
@@ -176,9 +171,9 @@ func (store *Store) GetAccountByLabel(label string) (*types.WalletAccountStore, 
 		}
 		return nil, types.ErrLabelNotExist
 	}
-	err = proto.Unmarshal(data, &account)
+	err = types.Decode(data, &account)
 	if err != nil {
-		storelog.Error("GetAccountByAddr", "proto.Unmarshal err:", err)
+		storelog.Error("GetAccountByAddr", "types.Decode err:", err)
 		return nil, types.ErrUnmarshal
 	}
 	return &account, nil
@@ -199,9 +194,9 @@ func (store *Store) GetAccountByPrefix(addr string) ([]*types.WalletAccountStore
 	WalletAccountStores := make([]*types.WalletAccountStore, len(accbytes))
 	for index, accbyte := range accbytes {
 		var walletaccount types.WalletAccountStore
-		err := proto.Unmarshal(accbyte, &walletaccount)
+		err := types.Decode(accbyte, &walletaccount)
 		if err != nil {
-			storelog.Error("GetAccountByAddr", "proto.Unmarshal err:", err)
+			storelog.Error("GetAccountByAddr", "types.Decode err:", err)
 			return nil, types.ErrUnmarshal
 		}
 		WalletAccountStores[index] = &walletaccount
@@ -209,7 +204,7 @@ func (store *Store) GetAccountByPrefix(addr string) ([]*types.WalletAccountStore
 	return WalletAccountStores, nil
 }
 
-//GetTxDetailByIter 迭代获取从指定key：height*100000+index 开始向前或者向后查找指定count的交易
+// GetTxDetailByIter 迭代获取从指定key：height*100000+index 开始向前或者向后查找指定count的交易
 func (store *Store) GetTxDetailByIter(TxList *types.ReqWalletTransactionList) (*types.WalletTxDetails, error) {
 	var txDetails types.WalletTxDetails
 	if TxList == nil {
@@ -244,9 +239,9 @@ func (store *Store) GetTxDetailByIter(TxList *types.ReqWalletTransactionList) (*
 	txDetails.TxDetails = make([]*types.WalletTxDetail, len(txbytes))
 	for index, txdetailbyte := range txbytes {
 		var txdetail types.WalletTxDetail
-		err := proto.Unmarshal(txdetailbyte, &txdetail)
+		err := types.Decode(txdetailbyte, &txdetail)
 		if err != nil {
-			storelog.Error("GetTxDetailByIter", "proto.Unmarshal err:", err)
+			storelog.Error("GetTxDetailByIter", "types.Decode err:", err)
 			return nil, types.ErrUnmarshal
 		}
 		txdetail.Txhash = txdetail.GetTx().Hash()
@@ -288,7 +283,7 @@ func (store *Store) GetEncryptionFlag() int64 {
 
 // SetPasswordHash 保存密码哈希
 func (store *Store) SetPasswordHash(password string, batch db.Batch) error {
-	var WalletPwHash types.WalletPwHash
+	WalletPwHash := &types.WalletPwHash{}
 	//获取一个随机字符串
 	randstr := fmt.Sprintf("fuzamei:$@%s", crypto.CRandHex(16))
 	WalletPwHash.Randstr = randstr
@@ -334,7 +329,7 @@ func (store *Store) DelAccountByLabel(label string) {
 	}
 }
 
-//SetWalletVersion 升级数据库的版本号
+// SetWalletVersion 升级数据库的版本号
 func (store *Store) SetWalletVersion(ver int64) error {
 	data, err := json.Marshal(ver)
 	if err != nil {
@@ -359,7 +354,7 @@ func (store *Store) GetWalletVersion() int64 {
 	return ver
 }
 
-//HasSeed 判断钱包是否已经保存seed
+// HasSeed 判断钱包是否已经保存seed
 func (store *Store) HasSeed() (bool, error) {
 	seed, err := store.Get(CalcWalletSeed())
 	if len(seed) == 0 || err != nil {

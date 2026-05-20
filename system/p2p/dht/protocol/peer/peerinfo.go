@@ -6,19 +6,31 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/33cn/chain33/common/utils"
 
 	"github.com/33cn/chain33/common/version"
 	"github.com/33cn/chain33/system/p2p/dht/protocol"
 	types2 "github.com/33cn/chain33/system/p2p/dht/types"
 	"github.com/33cn/chain33/types"
-	"github.com/libp2p/go-libp2p-core/network"
-	"github.com/libp2p/go-libp2p-core/peer"
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-libp2p/core/peer"
 	"github.com/multiformats/go-multiaddr"
 )
 
-const diffHeightValue = 512
-const maxPeers = 20
+const (
+	diffHeightValue = 512
+	maxPeers        = 20
+	latestTag       = "latestBlock"
+	highestTag      = "highest"
+)
+
+type lastBlock struct {
+	Height    int64
+	LastScene time.Time
+}
 
 func (p *Protocol) getLocalPeerInfo() *types.Peer {
 	msg := p.QueueClient.NewMessage(mempool, types.EventGetMempoolSize, nil)
@@ -50,11 +62,32 @@ func (p *Protocol) getLocalPeerInfo() *types.Peer {
 	localPeer.Addr = ip
 	localPeer.Port = int32(port)
 	localPeer.Version = version.GetVersion() + "@" + version.GetAppVersion()
-	localPeer.StoreDBVersion = version.GetStoreDBVersion()
-	localPeer.LocalDBVersion = version.GetLocalDBVersion()
+	//localPeer.StoreDBVersion = version.GetStoreDBVersion()
+	//localPeer.LocalDBVersion = version.GetLocalDBVersion()
+	//增加节点运行时间，以及节点节点类型：全节点，分片节点
+	localPeer.RunningTime = caculteRunningTime()
+	localPeer.FullNode = p.SubConfig.IsFullNode
+	//增加节点高度增长是否是阻塞状态监测
+	localPeer.Blocked = p.getBlocked()
+	localPeer.Finalized, err = p.API.GetFinalizedBlock()
+	if err != nil {
+		log.Error("getLocalPeerInfo", "GetFinalizedBlock err", err)
+		return nil
+	}
 	return &localPeer
 }
 
+func caculteRunningTime() string {
+	var runningTime string
+	mins := time.Since(processStart).Minutes()
+	runningTime = fmt.Sprintf("%.3f minutes", mins)
+	if mins > 60 {
+		hours := mins / 60
+		runningTime = fmt.Sprintf("%.3f hours", hours)
+	}
+
+	return runningTime
+}
 func (p *Protocol) refreshSelf() {
 	selfPeer := p.getLocalPeerInfo()
 	if selfPeer != nil {
@@ -83,12 +116,20 @@ func (p *Protocol) refreshPeerInfo(peers []peer.ID) {
 				<-ch
 				wg.Done()
 			}()
-			pInfo, err := p.queryPeerInfoOld(pid)
+			pInfo, err := p.queryPeerInfo(pid)
 			if err != nil {
 				log.Error("refreshPeerInfo", "error", err, "pid", pid)
 				return
 			}
-			p.PeerInfoManager.Refresh(pInfo)
+			if p.checkVersionLimit(pInfo.GetVersion()) {
+				p.PeerInfoManager.Refresh(pInfo)
+			} else {
+				//add blacklist
+				log.Info("refreshPeerInfo", "AddBlacklist,peerName:", pInfo.GetName(), "version:", pInfo.GetVersion(), "runningTime:", pInfo.GetRunningTime())
+				p.P2PEnv.Host.Network().ClosePeer(peer.ID(pInfo.GetName()))
+				p.P2PEnv.ConnBlackList.Add(pInfo.GetName(), time.Hour*24)
+			}
+
 		}(remoteID)
 	}
 	wg.Wait()
@@ -129,7 +170,7 @@ func (p *Protocol) detectNodeAddr() {
 		if err != nil {
 			continue
 		}
-		err = p.queryVersionOld(peerInfo.ID)
+		err = p.queryVersion(peerInfo.ID)
 		if err != nil {
 			continue
 		}
@@ -143,16 +184,18 @@ func (p *Protocol) detectNodeAddr() {
 			time.Sleep(time.Second)
 			continue
 		}
-		//启动后间隔1分钟，以充分获得节点外网地址
+		//启动后间隔10秒钟，以充分获得节点外网地址，稳定后间隔10分钟
 		rangeCount++
-		if rangeCount > 2 {
-			time.Sleep(time.Minute)
+		if rangeCount > 100 {
+			time.Sleep(time.Minute * 10)
+		} else if rangeCount > 2 {
+			time.Sleep(time.Second * 10)
 		}
 		for _, pid := range p.RoutingTable.ListPeers() {
-			if p.containsPublicIP(pid) {
+			if utils.IsPublicIP(p.getPublicIP()) && p.containsPublicIP(pid) {
 				continue
 			}
-			err := p.queryVersionOld(pid)
+			err := p.queryVersion(pid)
 			if err != nil {
 				log.Error("detectNodeAddr", "queryVersion error", err, "pid", pid)
 				continue
@@ -162,7 +205,7 @@ func (p *Protocol) detectNodeAddr() {
 }
 
 func (p *Protocol) queryPeerInfoOld(pid peer.ID) (*types.Peer, error) {
-	ctx, cancel := context.WithTimeout(p.Ctx, time.Second*5)
+	ctx, cancel := context.WithTimeout(p.Ctx, time.Second*3)
 	defer cancel()
 	stream, err := p.Host.NewStream(ctx, pid, peerInfoOld)
 	if err != nil {
@@ -184,20 +227,23 @@ func (p *Protocol) queryPeerInfoOld(pid peer.ID) (*types.Peer, error) {
 		return nil, types2.ErrInvalidResponse
 	}
 	pInfo := types.Peer{
-		Addr:           resp.Message.Addr,
-		Port:           resp.Message.Port,
-		Name:           resp.Message.Name,
-		MempoolSize:    resp.Message.MempoolSize,
-		Header:         resp.Message.Header,
-		Version:        resp.Message.Version,
-		LocalDBVersion: resp.Message.LocalDBVersion,
-		StoreDBVersion: resp.Message.StoreDBVersion,
+		Addr:        resp.Message.Addr,
+		Port:        resp.Message.Port,
+		Name:        resp.Message.Name,
+		MempoolSize: resp.Message.MempoolSize,
+		Header:      resp.Message.Header,
+		Version:     resp.Message.Version,
+		//LocalDBVersion: resp.Message.LocalDBVersion,
+		//StoreDBVersion: resp.Message.StoreDBVersion,
+		FullNode:    resp.Message.GetFullNode(),
+		RunningTime: resp.Message.GetRunningTime(),
+		Blocked:     resp.Message.GetBlocked(),
 	}
 	return &pInfo, nil
 }
 
 func (p *Protocol) queryPeerInfo(pid peer.ID) (*types.Peer, error) {
-	ctx, cancel := context.WithTimeout(p.Ctx, time.Second*5)
+	ctx, cancel := context.WithTimeout(p.Ctx, time.Second*3)
 	defer cancel()
 	stream, err := p.Host.NewStream(ctx, pid, peerInfo)
 	if err != nil {
@@ -215,7 +261,7 @@ func (p *Protocol) queryPeerInfo(pid peer.ID) (*types.Peer, error) {
 }
 
 func (p *Protocol) queryVersionOld(pid peer.ID) error {
-	ctx, cancel := context.WithTimeout(p.Ctx, time.Second*5)
+	ctx, cancel := context.WithTimeout(p.Ctx, time.Second*3)
 	defer cancel()
 	stream, err := p.Host.NewStream(ctx, pid, peerVersionOld)
 	if err != nil {
@@ -250,7 +296,7 @@ func (p *Protocol) queryVersionOld(pid peer.ID) error {
 		_, port := parseIPAndPort(stream.Conn().RemoteMultiaddr().String())
 		msg.AddrFrom = fmt.Sprintf("/ip4/%s/tcp/%d", msg.AddrFrom, port)
 	}
-	if ip, _ := parseIPAndPort(msg.GetAddrFrom()); isPublicIP(ip) {
+	if ip, _ := parseIPAndPort(msg.GetAddrFrom()); utils.IsPublicIP(ip) {
 		remoteMAddr, err := multiaddr.NewMultiaddr(msg.GetAddrFrom())
 		if err != nil {
 			return err
@@ -261,7 +307,7 @@ func (p *Protocol) queryVersionOld(pid peer.ID) error {
 }
 
 func (p *Protocol) queryVersion(pid peer.ID) error {
-	ctx, cancel := context.WithTimeout(p.Ctx, time.Second*5)
+	ctx, cancel := context.WithTimeout(p.Ctx, time.Second*3)
 	defer cancel()
 	stream, err := p.Host.NewStream(ctx, pid, peerVersion)
 	if err != nil {
@@ -290,7 +336,7 @@ func (p *Protocol) queryVersion(pid peer.ID) error {
 	addr := resp.GetAddrRecv()
 	p.setExternalAddr(addr)
 
-	if ip, _ := parseIPAndPort(resp.GetAddrFrom()); isPublicIP(ip) {
+	if ip, _ := parseIPAndPort(resp.GetAddrFrom()); utils.IsPublicIP(ip) {
 		remoteMAddr, err := multiaddr.NewMultiaddr(resp.GetAddrFrom())
 		if err != nil {
 			return err
@@ -302,7 +348,7 @@ func (p *Protocol) queryVersion(pid peer.ID) error {
 
 func (p *Protocol) setExternalAddr(addr string) {
 	ip, _ := parseIPAndPort(addr)
-	if isPublicIP(ip) {
+	if utils.IsPublicIP(ip) {
 		p.mutex.Lock()
 		p.externalAddr = addr
 		p.mutex.Unlock()
@@ -324,7 +370,7 @@ func (p *Protocol) getPublicIP() string {
 
 func (p *Protocol) containsPublicIP(pid peer.ID) bool {
 	for _, maddr := range p.Host.Peerstore().Addrs(pid) {
-		if ip, _ := parseIPAndPort(maddr.String()); isPublicIP(ip) {
+		if ip, _ := parseIPAndPort(maddr.String()); utils.IsPublicIP(ip) {
 			return true
 		}
 	}
@@ -342,4 +388,54 @@ func parseIPAndPort(multiAddr string) (ip string, port int) {
 	}
 	ip = split[2]
 	return
+}
+
+func (p *Protocol) checkBlocked() {
+
+	var check = time.NewTicker(time.Second * 10)
+	defer check.Stop()
+
+	for {
+		select {
+
+		case <-p.Ctx.Done():
+			return
+
+		case <-check.C:
+			msg := p.QueueClient.NewMessage(blockchain, types.EventGetLastHeader, nil)
+			err := p.QueueClient.Send(msg, true)
+			if err != nil {
+				continue
+			}
+			resp, err := p.QueueClient.WaitTimeout(msg, time.Second)
+			if err != nil {
+				log.Error("checkBlocked EventGetLastHeader", "blockchain WaitTimeout", err)
+				continue
+			}
+
+			header := resp.Data.(*types.Header)
+			var storeInfo lastBlock
+			storeInfo.LastScene = time.Now()
+			storeInfo.Height = header.GetHeight()
+			p.latestBlock.Store(latestTag, &storeInfo)
+
+			if info, ok := p.latestBlock.Load(highestTag); ok {
+				preMaxHigh := info.(*lastBlock)
+				if header.GetHeight() > preMaxHigh.Height {
+					preMaxHigh.Height = header.GetHeight()
+					preMaxHigh.LastScene = storeInfo.LastScene
+					atomic.StoreInt32(&p.blocked, 0)
+					continue
+				}
+				if storeInfo.LastScene.Sub(preMaxHigh.LastScene) > time.Minute { //1分钟高度没有更新
+					atomic.StoreInt32(&p.blocked, 1)
+				}
+			}
+
+		}
+	}
+}
+
+func (p *Protocol) getBlocked() bool {
+	return atomic.LoadInt32(&p.blocked) == 1
 }

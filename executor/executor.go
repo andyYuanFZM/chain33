@@ -41,13 +41,14 @@ func DisableLog() {
 
 // Executor executor struct
 type Executor struct {
-	disableLocal   bool
-	client         queue.Client
-	qclient        client.QueueProtocolAPI
-	grpccli        types.Chain33Client
-	pluginEnable   map[string]bool
-	alias          map[string]string
-	noneDriverPool *sync.Pool
+	disableExecLocal bool
+	disableLocal     bool
+	client           queue.Client
+	qclient          client.QueueProtocolAPI
+	grpccli          types.Chain33Client
+	pluginEnable     map[string]bool
+	alias            map[string]string
+	noneDriverPool   *sync.Pool
 }
 
 func execInit(cfg *typ.Chain33Config) {
@@ -65,11 +66,12 @@ func New(cfg *typ.Chain33Config) *Executor {
 	mcfg := cfg.GetModuleConfig().Exec
 	exec := &Executor{}
 	exec.pluginEnable = make(map[string]bool)
+	exec.disableExecLocal = mcfg.DisableExecLocal
 	exec.pluginEnable["stat"] = mcfg.EnableStat
 	exec.pluginEnable["mvcc"] = mcfg.EnableMVCC
 	exec.pluginEnable["addrindex"] = !mcfg.DisableAddrIndex
-	exec.pluginEnable["txindex"] = true
-	exec.pluginEnable["fee"] = true
+	exec.pluginEnable["txindex"] = !mcfg.DisableTxIndex
+	exec.pluginEnable["fee"] = !mcfg.DisableFeeIndex
 	exec.pluginEnable[addrFeeIndex] = mcfg.EnableAddrFeeIndex
 	exec.noneDriverPool = &sync.Pool{
 		New: func() interface{} {
@@ -98,7 +100,7 @@ func New(cfg *typ.Chain33Config) *Executor {
 	return exec
 }
 
-//Wait Executor ready
+// Wait Executor ready
 func (exec *Executor) Wait() {}
 
 // SetQueueClient set client queue, for recv msg
@@ -173,7 +175,7 @@ func (exec *Executor) upgradePlugin(plugin string) (*types.LocalDBSet, error) {
 	}
 	var localdb dbm.KVDB
 	if !exec.disableLocal {
-		localdb = NewLocalDB(exec.client, false)
+		localdb = NewLocalDB(exec.client, exec.qclient, false)
 		defer localdb.(*LocalDB).Close()
 		driver.SetLocalDB(localdb)
 	}
@@ -218,7 +220,7 @@ func (exec *Executor) procExecQuery(msg *queue.Message) {
 	var localdb dbm.KVDB
 	if !exec.disableLocal {
 		//query 只需要读取localdb
-		localdb = NewLocalDB(exec.client, true)
+		localdb = NewLocalDB(exec.client, exec.qclient, true)
 		defer localdb.(*LocalDB).Close()
 		driver.SetLocalDB(localdb)
 	}
@@ -263,7 +265,7 @@ func (exec *Executor) procExecCheckTx(msg *queue.Message) {
 
 	if !exec.disableLocal {
 		//交易检查只需要读取localdb，只读模式
-		localdb = NewLocalDB(exec.client, true)
+		localdb = NewLocalDB(exec.client, exec.qclient, true)
 		defer localdb.(*LocalDB).Close()
 	}
 	execute := newExecutor(ctx, exec, localdb, datas.Txs, nil)
@@ -314,7 +316,7 @@ func (exec *Executor) procExecTxList(msg *queue.Message) {
 	}
 	var localdb dbm.KVDB
 	if !exec.disableLocal {
-		localdb = NewLocalDB(exec.client, false)
+		localdb = NewLocalDB(exec.client, exec.qclient, false)
 		defer localdb.(*LocalDB).Close()
 	}
 	execute := newExecutor(ctx, exec, localdb, datas.Txs, nil)
@@ -376,6 +378,7 @@ func (exec *Executor) procExecTxList(msg *queue.Message) {
 }
 
 func (exec *Executor) procExecAddBlock(msg *queue.Message) {
+
 	//panic 处理
 	defer func() {
 		if r := recover(); r != nil {
@@ -397,7 +400,7 @@ func (exec *Executor) procExecAddBlock(msg *queue.Message) {
 	}
 	var localdb dbm.KVDB
 	if !exec.disableLocal {
-		localdb = NewLocalDB(exec.client, false)
+		localdb = NewLocalDB(exec.client, exec.qclient, false)
 		defer localdb.(*LocalDB).Close()
 	}
 	execute := newExecutor(ctx, exec, localdb, b.Txs, datas.Receipts)
@@ -421,6 +424,7 @@ func (exec *Executor) procExecAddBlock(msg *queue.Message) {
 		if len(kvs) > 0 {
 			kvset.KV = append(kvset.KV, kvs...)
 		}
+
 		kvs, err = plugin.ExecLocal(execute, datas)
 		if err != nil {
 			msg.Reply(exec.client.NewMessage("", types.EventAddBlock, err))
@@ -436,16 +440,40 @@ func (exec *Executor) procExecAddBlock(msg *queue.Message) {
 			}
 		}
 	}
-	for i := 0; i < len(b.Txs); i++ {
-		tx := b.Txs[i]
-		execute.localDB.(*LocalDB).StartTx()
-		kv, err := execute.execLocalTx(tx, datas.Receipts[i], i)
-		if err != nil {
-			msg.Reply(exec.client.NewMessage("", types.EventAddBlock, err))
-			return
-		}
-		if kv != nil && kv.KV != nil {
-			kvset.KV = append(kvset.KV, kv.KV...)
+
+	if !exec.disableExecLocal {
+		for i := 0; i < len(b.Txs); i++ {
+			tx := b.Txs[i]
+			execute.localDB.(*LocalDB).StartTx()
+			//elog.Info("procExecAddBlock", "execute.execLocalTx:", ctx.height, "tx.From", tx.From(), "tx.Nonce", tx.Nonce)
+
+			//解析TX PROXY_EXEC,优先解析代理执行交易进行execlocal 处理
+			if execute.checkProxyExecTx(tx) {
+				var kv = new(types.LocalDBSet)
+				realTx, err := execute.proxyExecTx(tx)
+				if err == nil {
+					elog.Info("procExecAddBlock", "proxyExecTx execute.execLocalTx blockheight:", ctx.height, "tx.From", tx.From(), "tx.Nonce", tx.Nonce)
+					kv, err = execute.execLocal(realTx, datas.Receipts[i], i)
+					if err != nil {
+						msg.Reply(exec.client.NewMessage("", types.EventAddBlock, err))
+						return
+					}
+
+					if kv != nil && kv.KV != nil {
+						kvset.KV = append(kvset.KV, kv.KV...)
+					}
+				}
+			}
+
+			kv, err := execute.execLocalTx(tx, datas.Receipts[i], i)
+			if err != nil {
+				msg.Reply(exec.client.NewMessage("", types.EventAddBlock, err))
+				return
+			}
+			if kv != nil && kv.KV != nil {
+				kvset.KV = append(kvset.KV, kv.KV...)
+			}
+
 		}
 	}
 	msg.Reply(exec.client.NewMessage("", types.EventAddBlock, &kvset))
@@ -473,7 +501,7 @@ func (exec *Executor) procExecDelBlock(msg *queue.Message) {
 	}
 	var localdb dbm.KVDB
 	if !exec.disableLocal {
-		localdb = NewLocalDB(exec.client, false)
+		localdb = NewLocalDB(exec.client, exec.qclient, false)
 		defer localdb.(*LocalDB).Close()
 	}
 	execute := newExecutor(ctx, exec, localdb, b.Txs, nil)
@@ -505,23 +533,39 @@ func (exec *Executor) procExecDelBlock(msg *queue.Message) {
 			kvset.KV = append(kvset.KV, kvs...)
 		}
 	}
-	for i := len(b.Txs) - 1; i >= 0; i-- {
-		tx := b.Txs[i]
-		kv, err := execute.execDelLocal(tx, datas.Receipts[i], i)
-		if err == types.ErrActionNotSupport {
-			continue
-		}
-		if err != nil {
-			msg.Reply(exec.client.NewMessage("", types.EventDelBlock, err))
-			return
-		}
-		if kv != nil && kv.KV != nil {
-			err := execute.checkPrefix(tx.Execer, kv.KV)
+	if !exec.disableExecLocal {
+		for i := len(b.Txs) - 1; i >= 0; i-- {
+			tx := b.Txs[i]
+			//先检查是否是代理交易
+			if execute.checkProxyExecTx(tx) {
+				realTx, err := execute.proxyExecTx(tx)
+				if err == nil {
+					kv, err := execute.execDelLocal(realTx, datas.Receipts[i], i)
+					if err == nil && kv != nil && kv.KV != nil {
+						if execute.checkPrefix(realTx.Execer, kv.KV) == nil {
+							kvset.KV = append(kvset.KV, kv.KV...)
+						}
+
+					}
+				}
+			}
+
+			kv, err := execute.execDelLocal(tx, datas.Receipts[i], i)
+			if err == types.ErrActionNotSupport {
+				continue
+			}
 			if err != nil {
 				msg.Reply(exec.client.NewMessage("", types.EventDelBlock, err))
 				return
 			}
-			kvset.KV = append(kvset.KV, kv.KV...)
+			if kv != nil && kv.KV != nil {
+				err := execute.checkPrefix(tx.Execer, kv.KV)
+				if err != nil {
+					msg.Reply(exec.client.NewMessage("", types.EventDelBlock, err))
+					return
+				}
+				kvset.KV = append(kvset.KV, kv.KV...)
+			}
 		}
 	}
 	msg.Reply(exec.client.NewMessage("", types.EventDelBlock, &kvset))

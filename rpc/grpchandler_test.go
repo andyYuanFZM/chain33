@@ -7,7 +7,20 @@ package rpc
 import (
 	"encoding/hex"
 	"fmt"
+	"time"
+
+	"github.com/33cn/chain33/client"
+
+	slog "github.com/33cn/chain33/common/log"
+	"github.com/33cn/chain33/pluginmgr"
+
+	"github.com/33cn/chain33/queue"
+	"google.golang.org/grpc"
+
+	//"sync"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 
 	"strings"
 
@@ -58,6 +71,10 @@ func (_m *Addr) String() string {
 	}
 
 	return r0
+}
+func Init(cfg *types.Chain33Config) {
+	slog.SetLogLevel("error")
+	pluginmgr.InitExec(cfg)
 }
 
 func init() {
@@ -436,7 +453,7 @@ func testGetBlocksOK(t *testing.T) {
 	var details2 types.BlockDetails
 	pb.Decode(data.Msg, &details2)
 	if !proto.Equal(&details, &details2) {
-		assert.Equal(t, details, details2)
+		assert.Equal(t, types.Encode(&details), types.Encode(&details2))
 	}
 }
 
@@ -595,7 +612,7 @@ func TestReWriteRawTx(t *testing.T) {
 		Index:  0,
 	}
 
-	data, err := g.ReWriteRawTx(getOkCtx(), in)
+	data, err := g.ReWriteTx(getOkCtx(), in)
 	assert.Nil(t, err)
 	assert.NotNil(t, data.Data)
 	rtTx := hex.EncodeToString(data.Data)
@@ -667,6 +684,12 @@ func TestGrpc_GetLastBlockSequence(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestGrpc_GetBlockSequences(t *testing.T) {
+	qapi.On("GetBlockSequences", mock.Anything).Return(nil, nil)
+	_, err := g.GetBlockSequences(getOkCtx(), &types.ReqBlocks{})
+	assert.NoError(t, err)
+}
+
 func TestGrpc_GetBlockByHashes(t *testing.T) {
 	qapi.On("GetBlockByHashes", mock.Anything, mock.Anything, mock.Anything).Return(nil, nil)
 	_, err := g.GetBlockByHashes(getOkCtx(), &types.ReqHashes{})
@@ -692,13 +715,10 @@ func TestGrpc_QueryRandNum(t *testing.T) {
 }
 
 func TestGrpc_GetFork(t *testing.T) {
-	types.RegFork("para", func(cfg *types.Chain33Config) {
-		cfg.SetDappFork("para", "fork100", 100)
-	})
-
 	str := types.GetDefaultCfgstring()
 	newstr := strings.Replace(str, "Title=\"local\"", "Title=\"chain33\"", 1)
 	cfg := types.NewChain33Config(newstr)
+	cfg.SetDappFork("para", "fork100", 100)
 	Init(cfg)
 	api := new(mocks.QueueProtocolAPI)
 	api.On("GetConfig", mock.Anything).Return(cfg)
@@ -737,8 +757,12 @@ func TestGrpc_GetServerTime(t *testing.T) {
 }
 
 func TestGrpc_GetCryptoList(t *testing.T) {
-	qapi.On("GetCryptoList").Return(nil)
 	_, err := g.GetCryptoList(getOkCtx(), nil)
+	assert.NoError(t, err)
+}
+
+func TestGrpc_GetAddressDrivers(t *testing.T) {
+	_, err := g.GetAddressDrivers(getOkCtx(), nil)
 	assert.NoError(t, err)
 }
 
@@ -748,8 +772,200 @@ func TestGrpc_SendDelayTransaction(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+func TestGrpc_WalletRecoverScript(t *testing.T) {
+	_, err := g.GetWalletRecoverAddress(getOkCtx(), nil)
+	assert.Equal(t, types.ErrInvalidParam, err)
+	_, err = g.SignWalletRecoverTx(getOkCtx(), nil)
+	assert.Equal(t, types.ErrInvalidParam, err)
+}
+
 func TestGrpc_GetChainConfig(t *testing.T) {
 	cfg, err := g.GetChainConfig(getOkCtx(), nil)
 	assert.NoError(t, err)
 	assert.Equal(t, types.DefaultCoinPrecision, cfg.GetCoinPrecision())
+}
+
+func TestGrpc_SendTransactions(t *testing.T) {
+
+	cfg := types.NewChain33Config(types.GetDefaultCfgstring())
+	//Init(cfg)
+	g := Grpc{}
+	qapi = new(mocks.QueueProtocolAPI)
+	qapi.On("GetConfig", mock.Anything).Return(cfg)
+	g.cli.QueueProtocolAPI = qapi
+	txCount := 10
+	in := &types.Transactions{Txs: make([]*types.Transaction, txCount)}
+	testMsg := []byte("test")
+	var testTx *types.Transaction
+	qapi.On("SendTx", testTx).Return(&types.Reply{IsOk: true, Msg: testMsg}, types.ErrInvalidParam)
+	testTx = &types.Transaction{}
+	qapi.On("SendTx", testTx).Return(&types.Reply{IsOk: true, Msg: testMsg}, nil)
+	in.Txs[txCount-1] = testTx
+	reply, err := g.SendTransactions(getOkCtx(), in)
+	require.Nil(t, err)
+	require.Equal(t, txCount, len(reply.GetReplyList()))
+	require.Equal(t, types.ErrInvalidParam.Error(), string(reply.GetReplyList()[0].Msg))
+	require.False(t, reply.GetReplyList()[0].IsOk)
+
+	require.Equal(t, testMsg, reply.GetReplyList()[txCount-1].Msg)
+	require.True(t, reply.GetReplyList()[txCount-1].IsOk)
+}
+
+func TestGrpc_ConvertExectoAddr(t *testing.T) {
+	cfg := types.NewChain33Config(types.GetDefaultCfgstring())
+	g := Grpc{}
+	qapi = new(mocks.QueueProtocolAPI)
+	qapi.On("GetConfig", mock.Anything).Return(cfg)
+	g.cli.QueueProtocolAPI = qapi
+	replyStr, err := g.ConvertExectoAddr(getOkCtx(), &types.ReqString{Data: "coins"})
+	assert.NoError(t, err)
+	t.Log("execAddr:", replyStr)
+	assert.Equal(t, "1GaHYpWmqAJsqRwrpoNcB8VvgKtSwjcHqt", replyStr.GetData())
+}
+
+func TestGrpc_GetFinalizedBlock(t *testing.T) {
+	g := Grpc{}
+	qapi = new(mocks.QueueProtocolAPI)
+	qapi.On("GetFinalizedBlock", mock.Anything).Return(&types.SnowChoice{Height: 1}, nil)
+	g.cli.QueueProtocolAPI = qapi
+	sc, err := g.GetFinalizedBlock(nil, nil)
+
+	require.Nil(t, err)
+	require.Equal(t, 1, int(sc.Height))
+}
+
+func TestGrpc_GetCoinSymbol(t *testing.T) {
+
+	reply, err := g.GetCoinSymbol(context.Background(), &types.ReqNil{})
+	assert.NoError(t, err)
+	t.Log(reply.GetData())
+}
+
+func TestGrpc_ListPushes(t *testing.T) {
+	cfg := types.NewChain33Config(types.GetDefaultCfgstring())
+	g := Grpc{}
+	qapi = new(mocks.QueueProtocolAPI)
+	qapi.On("GetConfig", mock.Anything).Return(cfg)
+	g.cli.QueueProtocolAPI = qapi
+	qapi.On("ListPushes", mock.Anything).Return(&types.PushSubscribes{
+		Pushes: []*types.PushSubscribeReq{{Name: "mytest-block", Encode: "grpc", Type: 0}},
+	}, nil)
+	list, err := g.ListPushes(getOkCtx(), &types.ReqNil{})
+	assert.NoError(t, err)
+	t.Log(list)
+	assert.Equal(t, 1, len(list.Pushes))
+	assert.Equal(t, "mytest-block", list.Pushes[0].GetName())
+	qapi.On("GetPushSeqLastNum", mock.Anything).Return(&types.Int64{Data: 122}, nil)
+	seq, err := g.GetPushSeqLastNum(getOkCtx(), &types.ReqString{})
+	assert.NoError(t, err)
+	assert.Equal(t, int64(122), seq.GetData())
+
+}
+
+func TestGrpc_AddPushSubscribe(t *testing.T) {
+	cfg := types.NewChain33Config(types.GetDefaultCfgstring())
+	g := Grpc{}
+	qapi = new(mocks.QueueProtocolAPI)
+	qapi.On("GetConfig", mock.Anything).Return(cfg)
+	g.cli.QueueProtocolAPI = qapi
+	qapi.On("AddPushSubscribe", &types.PushSubscribeReq{}).Return(&types.ReplySubscribePush{IsOk: false}, types.ErrInvalidParam)
+	_, err := g.AddPushSubscribe(getOkCtx(), &types.PushSubscribeReq{})
+	assert.NotNil(t, err)
+
+}
+
+func mockblockchain(t *testing.T, client queue.Client) {
+	go func() {
+		blockchainKey := "blockchain"
+		//client := q.Client()
+		client.Sub(blockchainKey)
+
+		for msg := range client.Recv() {
+
+			switch msg.Ty {
+			case types.EventSubscribePush:
+
+				//checkparam
+				req, _ := msg.GetData().(*types.PushSubscribeReq)
+				if req.GetType() == 2 || req.GetType() == 4 {
+					if len(req.GetContract()) == 0 {
+						t.Log("no config contractparam")
+						msg.Reply(client.NewMessage("rpc", types.EventReplySubscribePush, &types.ReplySubscribePush{IsOk: false, Msg: types.ErrInvalidParam.Error() + ":contractor must be configure"}))
+						continue
+					}
+				}
+
+				msg.Reply(client.NewMessage("rpc", types.EventReplySubscribePush, &types.ReplySubscribePush{IsOk: true}))
+				var txreceipt types.TxReceipts4Subscribe
+				var senddata types.PushData
+				senddata.Name = req.GetName()
+				senddata.Value = &types.PushData_TxReceipts{
+					TxReceipts: &txreceipt,
+				}
+				time.Sleep(time.Millisecond * 300)
+				cmsg := client.NewMessage("rpc", types.EventPushTxReceipt, &senddata)
+				client.SendTimeout(cmsg, false, time.Second)
+
+				t.Log("sendata", cmsg)
+			default:
+				t.Log("unsupport msg type", msg.Ty)
+			}
+		}
+	}()
+}
+
+func TestGrpc_SubEvent(t *testing.T) {
+	c := queue.New("mytest")
+	chain33Cfg := types.NewChain33Config(types.ReadFile("../cmd/chain33/chain33.test.toml"))
+	c.SetConfig(chain33Cfg)
+	go mockblockchain(t, c.Client())
+	rpcCfg = new(types.RPC)
+	rpcCfg.GrpcBindAddr = "127.0.0.1:18802"
+
+	qcli := c.Client()
+	api, err := client.New(qcli, nil)
+	assert.Nil(t, err)
+	gapi := NewGRpcServer(qcli, api)
+	rpc := new(RPC)
+	rpc.cfg = rpcCfg
+	rpc.gapi = gapi
+	rpc.cli = qcli
+	rpc.api = api
+	go rpc.handleSysEvent()
+	defer gapi.Close()
+
+	go gapi.Listen()
+
+	time.Sleep(time.Millisecond * 500)
+	conn, err := grpc.Dial("127.0.0.1:18802", grpc.WithInsecure())
+	if err != nil {
+		t.Log("err", err)
+		return
+	}
+
+	gcli := types.NewChain33Client(conn)
+	var in types.ReqSubscribe
+	in.Name = "test-tx"
+	in.Type = 2
+
+	stream, err := gcli.SubEvent(context.Background(), &in)
+	if err != nil {
+		t.Log("SubEvent err:", err)
+		return
+	}
+
+	_, err = stream.Recv()
+	assert.NotNil(t, err)
+
+	in.Contract = make(map[string]bool)
+	in.Contract["token"] = true
+	stream, err = gcli.SubEvent(context.Background(), &in)
+	if err != nil {
+		t.Log("SubEvent err:", err)
+		return
+	}
+	data, err := stream.Recv()
+	assert.Nil(t, err)
+	t.Log("data:", data)
+	gcli.UnSubEvent(context.Background(), &types.ReqString{Data: in.Name})
 }

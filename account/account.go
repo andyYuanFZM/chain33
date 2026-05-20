@@ -81,7 +81,7 @@ func (acc *DB) SetDB(db dbm.KV) *DB {
 
 func (acc *DB) accountReadKey(addr string) []byte {
 	acc.accountKeyBuffer = acc.accountKeyBuffer[0:len(acc.accountKeyPerfix)]
-	acc.accountKeyBuffer = append(acc.accountKeyBuffer, []byte(addr)...)
+	acc.accountKeyBuffer = append(acc.accountKeyBuffer, address.FormatAddrKey(addr)...)
 	return acc.accountKeyBuffer
 }
 
@@ -128,18 +128,18 @@ func (acc *DB) Transfer(from, to string, amount int64) (*types.Receipt, error) {
 		return nil, types.ErrSendSameToRecv
 	}
 	if accFrom.GetBalance()-amount >= 0 {
-		copyfrom := *accFrom
-		copyto := *accTo
+		copyFrom := types.CloneAccount(accFrom)
+		copyTo := types.CloneAccount(accTo)
 
 		accFrom.Balance = accFrom.GetBalance() - amount
 		accTo.Balance = accTo.GetBalance() + amount
 
 		receiptBalanceFrom := &types.ReceiptAccountTransfer{
-			Prev:    &copyfrom,
+			Prev:    copyFrom,
 			Current: accFrom,
 		}
 		receiptBalanceTo := &types.ReceiptAccountTransfer{
-			Prev:    &copyto,
+			Prev:    copyTo,
 			Current: accTo,
 		}
 		fromkv := acc.GetKVSet(accFrom)
@@ -157,10 +157,10 @@ func (acc *DB) depositBalance(execaddr string, amount int64) (*types.Receipt, er
 		return nil, types.ErrAmount
 	}
 	acc1 := acc.LoadAccount(execaddr)
-	copyacc := *acc1
+	copyacc := types.CloneAccount(acc1)
 	acc1.Balance += amount
 	receiptBalance := &types.ReceiptAccountTransfer{
-		Prev:    &copyacc,
+		Prev:    copyacc,
 		Current: acc1,
 	}
 	kv := acc.GetKVSet(acc1)
@@ -207,7 +207,7 @@ func (acc *DB) SaveAccount(acc1 *types.Account) {
 	}
 }
 
-//SaveKVSet 保存Key Value set
+// SaveKVSet 保存Key Value set
 func (acc *DB) SaveKVSet(set []*types.KeyValue) {
 	for i := 0; i < len(set); i++ {
 		err := acc.db.Set(set[i].GetKey(), set[i].Value)
@@ -248,10 +248,10 @@ func (acc *DB) LoadAccountsDB(addrs []string) (accs []*types.Account, err error)
 }
 
 // AccountKey return the key of address in DB
-func (acc *DB) AccountKey(address string) (key []byte) {
-	key = make([]byte, 0, len(acc.accountKeyPerfix)+len(address))
+func (acc *DB) AccountKey(addr string) (key []byte) {
+	key = make([]byte, 0, len(acc.accountKeyPerfix)+len(addr))
 	key = append(key, acc.accountKeyPerfix...)
-	key = append(key, []byte(address)...)
+	key = append(key, address.FormatAddrKey(addr)...)
 	return key
 }
 
@@ -314,7 +314,7 @@ func (acc *DB) GetBalance(api client.QueueProtocolAPI, in *types.ReqBalance) ([]
 		addrs := in.GetAddresses()
 		var exaddrs []string
 		for _, addr := range addrs {
-			if err := address.CheckAddress(addr); err != nil {
+			if err := address.CheckAddress(addr, -1); err != nil {
 				addr = address.ExecAddress(addr)
 			}
 			exaddrs = append(exaddrs, addr)
@@ -461,11 +461,11 @@ func (acc *DB) Mint(addr string, amount int64) (*types.Receipt, error) {
 		return nil, err
 	}
 
-	copyAcc := *accTo
+	copyAcc := types.CloneAccount(accTo)
 	accTo.Balance = balance
 
 	receipt := &types.ReceiptAccountMint{
-		Prev:    &copyAcc,
+		Prev:    copyAcc,
 		Current: accTo,
 	}
 	kv := acc.GetKVSet(accTo)
@@ -487,7 +487,7 @@ func (acc *DB) mintReceipt(kv []*types.KeyValue, receipt proto.Message) *types.R
 	}
 }
 
-// Burn 然收
+// Burn 燃烧
 func (acc *DB) Burn(addr string, amount int64) (*types.Receipt, error) {
 	if !acc.CheckAmount(amount) {
 		return nil, types.ErrAmount
@@ -498,11 +498,11 @@ func (acc *DB) Burn(addr string, amount int64) (*types.Receipt, error) {
 		return nil, types.ErrNoBalance
 	}
 
-	copyAcc := *accTo
+	copyAcc := types.CloneAccount(accTo)
 	accTo.Balance = accTo.Balance - amount
 
 	receipt := &types.ReceiptAccountBurn{
-		Prev:    &copyAcc,
+		Prev:    copyAcc,
 		Current: accTo,
 	}
 	kv := acc.GetKVSet(accTo)

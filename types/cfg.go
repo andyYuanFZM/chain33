@@ -4,41 +4,45 @@
 
 package types
 
-import "github.com/33cn/chain33/common/crypto"
+import (
+	"github.com/33cn/chain33/common/address"
+	"github.com/33cn/chain33/common/crypto"
+)
 
 // Config 配置信息
 type Config struct {
-	Title            string         `json:"title,omitempty"`
-	Version          string         `json:"version,omitempty"`
-	Log              *Log           `json:"log,omitempty"`
-	Store            *Store         `json:"store,omitempty"`
-	Consensus        *Consensus     `json:"consensus,omitempty"`
-	Mempool          *Mempool       `json:"memPool,omitempty"`
-	BlockChain       *BlockChain    `json:"blockChain,omitempty"`
-	Wallet           *Wallet        `json:"wallet,omitempty"`
-	P2P              *P2P           `json:"p2p,omitempty"`
-	RPC              *RPC           `json:"rpc,omitempty"`
-	Exec             *Exec          `json:"exec,omitempty"`
-	TestNet          bool           `json:"testNet,omitempty"`
-	FixTime          bool           `json:"fixTime,omitempty"`
-	TxHeight         bool           `json:"txHeight,omitempty"`
-	Pprof            *Pprof         `json:"pprof,omitempty"`
-	Fork             *ForkList      `json:"fork,omitempty"`
-	Health           *HealthCheck   `json:"health,omitempty"`
-	CoinExec         string         `json:"coinExec,omitempty"`
-	CoinSymbol       string         `json:"coinSymbol,omitempty"`
-	CoinPrecision    int64          `json:"coinPrecision,omitempty"`
-	TokenPrecision   int64          `json:"tokenPrecision,omitempty"`
-	DisableForkCheck bool           `json:"disableForkCheck,omitempty"`
-	EnableParaFork   bool           `json:"enableParaFork,omitempty"`
-	Metrics          *Metrics       `json:"metrics,omitempty"`
-	ChainID          int32          `json:"chainID,omitempty"`
-	AddrVer          byte           `json:"addrVer,omitempty"`
-	Crypto           *crypto.Config `json:"crypto,omitempty"`
-	NtpHosts         []string       `json:"ntpHosts,omitempty"`
+	Title            string          `json:"title,omitempty"`
+	Version          string          `json:"version,omitempty"`
+	Log              *Log            `json:"log,omitempty"`
+	Store            *Store          `json:"store,omitempty"`
+	Consensus        *Consensus      `json:"consensus,omitempty"`
+	Mempool          *Mempool        `json:"memPool,omitempty"`
+	BlockChain       *BlockChain     `json:"blockChain,omitempty"`
+	Wallet           *Wallet         `json:"wallet,omitempty"`
+	P2P              *P2P            `json:"p2p,omitempty"`
+	RPC              *RPC            `json:"rpc,omitempty"`
+	Exec             *Exec           `json:"exec,omitempty"`
+	TestNet          bool            `json:"testNet,omitempty"`
+	FixTime          bool            `json:"fixTime,omitempty"`
+	TxHeight         bool            `json:"txHeight,omitempty"`
+	Pprof            *Pprof          `json:"pprof,omitempty"`
+	Fork             *ForkList       `json:"fork,omitempty"`
+	Health           *HealthCheck    `json:"health,omitempty"`
+	CoinExec         string          `json:"coinExec,omitempty"`
+	CoinSymbol       string          `json:"coinSymbol,omitempty"`
+	CoinPrecision    int64           `json:"coinPrecision,omitempty"`
+	TokenPrecision   int64           `json:"tokenPrecision,omitempty"`
+	DisableForkCheck bool            `json:"disableForkCheck,omitempty"`
+	EnableParaFork   bool            `json:"enableParaFork,omitempty"`
+	Metrics          *Metrics        `json:"metrics,omitempty"`
+	ChainID          int32           `json:"chainID,omitempty"`
+	AddrVer          byte            `json:"addrVer,omitempty"`
+	Crypto           *crypto.Config  `json:"crypto,omitempty"`
+	NtpHosts         []string        `json:"ntpHosts,omitempty"`
+	Address          *address.Config `json:"address,omitempty"`
 }
 
-//ConfigSubModule 子模块的配置
+// ConfigSubModule 子模块的配置
 type ConfigSubModule struct {
 	Store     map[string][]byte
 	Exec      map[string][]byte
@@ -48,6 +52,8 @@ type ConfigSubModule struct {
 	Metrics   map[string][]byte
 	P2P       map[string][]byte
 	Crypto    map[string][]byte
+	RPC       map[string][]byte
+	Client    map[string][]byte
 }
 
 // subModule 子模块结构体
@@ -60,6 +66,8 @@ type subModule struct {
 	Metrics   map[string]interface{}
 	P2P       map[string]interface{}
 	Crypto    map[string]interface{}
+	RPC       map[string]interface{}
+	Client    map[string]interface{}
 }
 
 // ForkList fork列表配置
@@ -110,12 +118,16 @@ type Mempool struct {
 	MaxTxFee int64 `json:"maxTxFee,omitempty"`
 	// 目前execCheck效率较低，支持关闭交易execCheck，提升性能
 	DisableExecCheck bool `json:"disableExecCheck,omitempty"`
+	// Deprecated:default enable check
+	EnableEthCheck bool `json:"enableEthCheck,omitempty"`
 }
 
 // Consensus 配置
 type Consensus struct {
 	// 共识名称 ：solo, ticket, raft, tendermint, para
 	Name string `json:"name,omitempty"`
+	// state commiter, rollup
+	Committer string `json:"committer,omitempty"`
 	// 创世区块时间(UTC时间)
 	GenesisBlockTime int64 `json:"genesisBlockTime,omitempty"`
 	// 是否开启挖矿,开启挖矿才能创建区块
@@ -128,6 +140,10 @@ type Consensus struct {
 	MinerExecs []string `json:"minerExecs,omitempty"`
 	// 最优区块选择
 	EnableBestBlockCmp bool `json:"enableBestBlockCmp,omitempty"`
+	// 不回滚的共识设为true
+	NoneRollback bool `json:"noneRollback,omitempty"`
+	// block finalizer, snowman
+	Finalizer string `json:"finalizer,omitempty"`
 }
 
 // Wallet 配置
@@ -165,6 +181,8 @@ type Store struct {
 type BlockChain struct {
 	// 分片存储中每个大块包含的区块数
 	ChunkblockNum int64 `json:"chunkblockNum,omitempty"`
+	// blockchain模块保留的区块数，这些区块暂不参与分片
+	ReservedBlockNum int64 `json:"reservedBlockNum,omitempty"`
 	// 缓存区块的个数
 	DefCacheSize int64 `json:"defCacheSize,omitempty"`
 	// 同步区块时一次最多申请获取的区块个数
@@ -190,6 +208,8 @@ type BlockChain struct {
 	EnableTxQuickIndex bool `json:"enableTxQuickIndex,omitempty"`
 	// 升级storedb是否重新执行localdb
 	EnableReExecLocal bool `json:"enableReExecLocal,omitempty"`
+	// 关闭ExecLocal，不会影响ExecLocalSameTime的合约
+	DisableExecLocal bool `json:"disableExecLocal,omitempty"`
 	// 区块回退
 	RollbackBlock int64 `json:"rollbackBlock,omitempty"`
 	// 回退是否保存区块
@@ -202,8 +222,6 @@ type BlockChain struct {
 	DisableShard bool `protobuf:"varint,19,opt,name=disableShard" json:"disableShard,omitempty"`
 	// 使能从P2pStore中获取数据
 	EnableFetchP2pstore bool `json:"enableFetchP2pstore,omitempty"`
-	// 使能假设已删除已归档数据后,获取数据情况
-	EnableIfDelLocalChunk bool `json:"enableIfDelLocalChunk,omitempty"`
 	// 使能注册推送区块、区块头或交易回执
 	EnablePushSubscribe bool `json:"EnablePushSubscribe,omitempty"`
 	// 当前活跃区块的缓存数量
@@ -220,6 +238,12 @@ type BlockChain struct {
 	DisableBlockBroadcast bool `json:"disableBlockBroadcast,omitempty"`
 	//关闭本地和ntp server的时钟偏移检查
 	DisableClockDriftCheck bool `json:"disableClockDriftCheck,omitempty"`
+	//保存每个区块的block　kvs
+	EnableSaveBlockKVs bool `json:"enableSaveBlockKVs,omitempty"`
+	// 区块最终化机制启动高度
+	BlockFinalizeEnableHeight int64 `json:"blockFinalizeEnableHeight,omitempty"`
+	// 区块最终化启动高度间隔, 等待高度差
+	BlockFinalizeGapHeight int64 `json:"blockFinalizeGapHeight,omitempty"`
 }
 
 // P2P 配置
@@ -240,12 +264,26 @@ type P2P struct {
 	Types []string `json:"types,omitempty"`
 }
 
+// ParaRPCConfig 用于平行链节点配置
+type ParaRPCConfig struct {
+	//主链grpc服务地址, 支持多地址逗号分割负载均衡，如“118.31.177.1:8802,localhost:8802”
+	MainChainGrpcAddr string `json:"mainChainGrpcAddr,omitempty"`
+	// ForwardTxExecs 指定直接转发到主链的交易执行器
+	ForwardExecs []string `json:"forwardExecs,omitempty"`
+	// ForwardActionNames 指定转发到主链的交易actionName
+	ForwardActionNames []string `json:"forwardActionNames,omitempty"`
+	// 设置sync模式负载均衡, 默认使用多地址模式
+	UseGrpcLBSync bool `json:"useGrpcLBSync,omitempty"`
+}
+
 // RPC 配置
 type RPC struct {
 	// jrpc绑定地址
 	JrpcBindAddr string `json:"jrpcBindAddr,omitempty"`
 	// grpc绑定地址
 	GrpcBindAddr string `json:"grpcBindAddr,omitempty"`
+	//ethereum rpc bindaddr
+	ErpcBindAddr string `json:"erpcBindAddr,omitempty"`
 	// 白名单列表，允许访问的IP地址，默认是“*”，允许所有IP访问
 	Whitlist  []string `json:"whitlist,omitempty"`
 	Whitelist []string `json:"whitelist,omitempty"`
@@ -257,6 +295,8 @@ type RPC struct {
 	JrpcFuncBlacklist []string `json:"jrpcFuncBlacklist,omitempty"`
 	// grpc方法请求黑名单，禁止调用黑名单里配置的rpc方法，一般和白名单配合使用，默认是空
 	GrpcFuncBlacklist []string `json:"grpcFuncBlacklist,omitempty"`
+	//eth erpc法请求黑名单，禁止调用黑名单里配置的rpc方法，一般和白名单配合使用，默认是空
+	ErpcFuncBlacklist []string `json:"erpcFuncBlacklist,omitempty"`
 	// 是否开启https
 	EnableTLS   bool `json:"enableTLS,omitempty"`
 	EnableTrace bool `json:"enableTrace,omitempty"`
@@ -267,7 +307,8 @@ type RPC struct {
 	//basic auth 用户名
 	JrpcUserName string `json:"jrpcUserName,omitempty"`
 	//basic auth 用户密码
-	JrpcUserPasswd string `json:"jrpcUserPasswd,omitempty"`
+	JrpcUserPasswd string        `json:"jrpcUserPasswd,omitempty"`
+	ParaChain      ParaRPCConfig `json:"parachain,omitempty"`
 }
 
 // Exec 配置
@@ -279,8 +320,13 @@ type Exec struct {
 	DisableAddrIndex bool     `json:"disableAddrIndex,omitempty"`
 	Alias            []string `json:"alias,omitempty"`
 	// 是否保存token交易信息
-	SaveTokenTxList    bool `json:"saveTokenTxList,omitempty"`
-	EnableAddrFeeIndex bool `json:"enableAddrFeeIndex,omitempty"`
+	SaveTokenTxList    bool   `json:"saveTokenTxList,omitempty"`
+	EnableAddrFeeIndex bool   `json:"enableAddrFeeIndex,omitempty"`
+	DisableTxIndex     bool   `json:"disableTxIndex,omitempty"`
+	DisableFeeIndex    bool   `json:"disableFeeIndex,omitempty"`
+	DisableTxDupCheck  bool   `json:"disableTxDupCheck,omitempty"`
+	DisableExecLocal   bool   `json:"disableExecLocal,omitempty"`
+	ProxyExecAddress   string `json:"proxyExecAddress,omitempty"`
 }
 
 // Pprof 配置

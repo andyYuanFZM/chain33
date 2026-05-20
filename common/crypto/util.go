@@ -9,27 +9,26 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 
 	"github.com/tjfoc/gmsm/sm3"
 	"golang.org/x/crypto/ripemd160"
 )
 
-//Sha256 加密算法
+// Sha256 加密算法
 func Sha256(bytes []byte) []byte {
 	hasher := sha256.New()
 	hasher.Write(bytes)
 	return hasher.Sum(nil)
 }
 
-//Ripemd160 加密算法
+// Ripemd160 加密算法
 func Ripemd160(bytes []byte) []byte {
 	hasher := ripemd160.New()
 	hasher.Write(bytes)
 	return hasher.Sum(nil)
 }
 
-//Sm3Hash 加密算法
+// Sm3Hash 加密算法
 func Sm3Hash(msg []byte) []byte {
 	c := sm3.New()
 	c.Write(msg)
@@ -53,7 +52,7 @@ func BasicValidation(c Crypto, msg, pub, sig []byte) error {
 	return nil
 }
 
-//ToAggregate 判断签名是否可以支持聚合签名，并且返回聚合签名的接口
+// ToAggregate 判断签名是否可以支持聚合签名，并且返回聚合签名的接口
 func ToAggregate(c Crypto) (AggregateCrypto, error) {
 	if aggr, ok := c.(AggregateCrypto); ok {
 		return aggr, nil
@@ -77,8 +76,10 @@ func WithRegOptionDefaultDisable() RegOption {
 	}
 }
 
-// MaxManualTypeID 手动指定ID最大值 65534
-const MaxManualTypeID = math.MaxUint16 - 1
+const (
+	// MaxManualTypeID 手动指定ID最大值 4095
+	MaxManualTypeID = 1<<12 - 1
+)
 
 // WithRegOptionTypeID 手动指定typeID， 不指定情况，系统将根据name自动生成typeID
 func WithRegOptionTypeID(id int32) RegOption {
@@ -107,15 +108,19 @@ func WithRegOptionInitFunc(fn DriverInitFunc) RegOption {
 
 // GenDriverTypeID 根据名称生成driver type id
 func GenDriverTypeID(name string) int32 {
-	buf := Sha256([]byte(name))
-	id := int32(binary.BigEndian.Uint32(buf) % 1e8)
-	// 自动生成的在区间[65535, 1e8+65535)
-	return id + MaxManualTypeID + 1
+	//分别生成高16位和低16位, 错开地址位
+	highVal := int32(binary.BigEndian.Uint32(Sha256([]byte(name)))%MaxManualTypeID+1) << 16
+	lowVal := int32(binary.BigEndian.Uint32(Ripemd160([]byte(name))) % MaxManualTypeID)
+
+	return highVal | lowVal
 }
 
-// WithNewOptionEnableCheck 在New阶段根据当前区块高度进行插件使能检测
-func WithNewOptionEnableCheck(blockHeight int64) NewOption {
+// WithLoadOptionEnableCheck 在New阶段根据当前区块高度进行插件使能检测
+func WithLoadOptionEnableCheck(blockHeight int64) LoadOption {
 	return func(d *Driver) error {
+		if blockHeight < 0 {
+			return nil
+		}
 		if d.enable && d.enableHeight >= 0 && blockHeight >= d.enableHeight {
 			return nil
 		}

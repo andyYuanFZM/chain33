@@ -42,12 +42,10 @@ func (p *Protocol) refreshLocalChunk() {
 			p.chunkInfoCacheMutex.Unlock()
 			syncNum++
 			p.chunkToSync <- msg
-			log.Info("refreshLocalChunk sync", "save num", saveNum, "sync num", syncNum, "delete num", deleteNum, "chunkHash", hex.EncodeToString(info.ChunkHash), "start", info.Start)
 
 		} else {
 			deleteNum++
 			p.chunkToDelete <- msg
-			log.Info("refreshLocalChunk delete", "save num", saveNum, "sync num", syncNum, "delete num", deleteNum, "chunkHash", hex.EncodeToString(info.ChunkHash), "start", info.Start)
 		}
 	}
 	log.Info("refreshLocalChunk", "save num", saveNum, "sync num", syncNum, "delete num", deleteNum, "time cost", time.Since(start), "exRT size", p.getExtendRoutingTable().Size())
@@ -76,38 +74,42 @@ func (p *Protocol) getExtendRoutingTable() *kbt.RoutingTable {
 }
 
 func (p *Protocol) updateExtendRoutingTable() {
-	key := []byte("temp")
-	count := 200
+	const maxQueryPeerNum = 10
 	start := time.Now()
-	for _, pid := range p.extendRoutingTable.ListPeers() {
-		if p.RoutingTable.Find(pid) == "" {
-			p.extendRoutingTable.RemovePeer(pid)
-		}
-	}
+	tmpRoutingTable, _ := kbt.NewRoutingTable(20, kbt.ConvertPeerID(p.Host.ID()), time.Minute, p.Host.Peerstore(), time.Hour, nil)
 	peers := p.RoutingTable.ListPeers()
 	for _, pid := range peers {
-		_, _ = p.extendRoutingTable.TryAddPeer(pid, true, true)
-	}
-	if key != nil {
-		peers = p.RoutingTable.NearestPeers(genDHTID(key), p.RoutingTable.Size())
+		if p.PeerInfoManager.PeerHeight(pid) < p.PeerInfoManager.PeerHeight(p.Host.ID())-1e4 {
+			continue
+		}
+		_, _ = tmpRoutingTable.TryAddPeer(pid, true, true)
 	}
 
-	for i, pid := range peers {
-		// 至少从 3 个节点上获取新节点，
-		if i+1 > 3 && p.extendRoutingTable.Size() > p.SubConfig.MaxExtendRoutingTableSize {
+	var count int // 只有通信成功的节点才会计数
+	for _, pid := range p.RoutingTable.ListPeers() {
+		if count > maxQueryPeerNum {
 			break
 		}
-		extendPeers, err := p.fetchShardPeers(key, count, pid)
+		extendPeers, err := p.fetchShardPeers(nil, 0, pid)
 		if err != nil {
 			log.Error("updateExtendRoutingTable", "fetchShardPeers error", err, "peer id", pid)
 			continue
 		}
+		count++
 		for _, cPid := range extendPeers {
 			if cPid == p.Host.ID() {
 				continue
 			}
-			_, _ = p.extendRoutingTable.TryAddPeer(cPid, true, true)
+			_, _ = tmpRoutingTable.TryAddPeer(cPid, true, true)
 		}
 	}
-	log.Info("updateExtendRoutingTable", "pid", p.Host.ID(), "local peers count", p.RoutingTable.Size(), "extendRoutingTable peer count", p.extendRoutingTable.Size(), "time cost", time.Since(start), "origin count", count)
+
+	for _, pid := range p.extendRoutingTable.ListPeers() {
+		p.extendRoutingTable.RemovePeer(pid)
+	}
+	for _, pid := range tmpRoutingTable.ListPeers() {
+		_, _ = p.extendRoutingTable.TryAddPeer(pid, true, true)
+	}
+	_ = tmpRoutingTable.Close()
+	log.Info("updateExtendRoutingTable", "pid", p.Host.ID(), "local peers count", p.RoutingTable.Size(), "extendRoutingTable peer count", p.extendRoutingTable.Size(), "time cost", time.Since(start))
 }

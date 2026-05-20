@@ -10,6 +10,10 @@ import (
 	"math/rand"
 	"testing"
 
+	"github.com/33cn/chain33/system/address/eth"
+	"github.com/33cn/chain33/system/crypto/secp256k1eth"
+	"github.com/stretchr/testify/assert"
+
 	nty "github.com/33cn/chain33/system/dapp/none/types"
 
 	"github.com/33cn/chain33/client/mocks"
@@ -36,15 +40,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-//----------------------------- data for testing ---------------------------------
+// ----------------------------- data for testing ---------------------------------
 var (
-	c, _       = crypto.New(types.GetSignName("", types.SECP256K1))
+	c, _       = crypto.Load(types.GetSignName("", types.SECP256K1), -1)
 	hexPirv    = "CC38546E9E659D15E6B4893F0AB32A06D103931A8230B0BDE71459D2B27D6944"
 	a, _       = common.FromHex(hexPirv)
 	privKey, _ = c.PrivKeyFromBytes(a)
 	random     *rand.Rand
 	mainPriv   crypto.PrivKey
-	toAddr     = address.PubKeyToAddress(privKey.PubKey().Bytes()).String()
+	toAddr     = address.PubKeyToAddr(address.DefaultID, privKey.PubKey().Bytes())
 	amount     = int64(1e8)
 	v          = &cty.CoinsAction_Transfer{Transfer: &types.AssetsTransfer{Amount: amount}}
 	bigByte    = make([]byte, 99510)
@@ -80,9 +84,6 @@ var (
 	bigTx10 = &types.Transaction{Execer: []byte("user.write"), Payload: bigByte, Fee: 1001000000, Expire: 18, To: toAddr}
 	bigTx11 = &types.Transaction{Execer: []byte("user.write"), Payload: bigByte, Fee: 1001000000, Expire: 19, To: toAddr}
 )
-
-//var privTo, _ = c.GenKey()
-//var ad = address.PubKeyToAddress(privKey.PubKey().Bytes()).String()
 
 var blk = &types.Block{
 	Version:    1,
@@ -135,7 +136,7 @@ func init() {
 }
 
 func getprivkey(key string) crypto.PrivKey {
-	cr, err := crypto.New(types.GetSignName("", types.SECP256K1))
+	cr, err := crypto.Load(types.GetSignName("", types.SECP256K1), -1)
 	if err != nil {
 		panic(err)
 	}
@@ -177,11 +178,12 @@ func initEnv(size int) (queue.Queue, *Mempool) {
 	if size == 0 {
 		size = 100
 	}
-	cfg := types.NewChain33Config(types.ReadFile("../../cmd/chain33/chain33.test.toml"))
+	cfg := types.NewChain33Config(types.MergeCfg(types.ReadFile("../../cmd/chain33/chain33.test.toml"), types.ReadFile("../../cmd/chain33/chain33.fork.toml")))
 	mcfg := cfg.GetModuleConfig()
 	var q = queue.New("channel")
 	q.SetConfig(cfg)
 	blockchainProcess(q)
+	rpcProcess(q)
 	execProcess(q)
 	mcfg.Mempool.PoolCacheSize = int64(size)
 	subConfig := SubConfig{mcfg.Mempool.PoolCacheSize, mcfg.Mempool.MinTxFeeRate}
@@ -198,7 +200,7 @@ func initEnv4(size int) (queue.Queue, *Mempool) {
 	if size == 0 {
 		size = 100
 	}
-	cfg := types.NewChain33Config(types.ReadFile("testdata/chain33.test.toml"))
+	cfg := types.NewChain33Config(types.MergeCfg(types.ReadFile("../../cmd/chain33/chain33.fork.toml"), types.ReadFile("testdata/chain33.test.toml")))
 	mcfg := cfg.GetModuleConfig()
 	var q = queue.New("channel")
 	q.SetConfig(cfg)
@@ -226,7 +228,7 @@ func createTx(cfg *types.Chain33Config, priv crypto.PrivKey, to string, amount i
 }
 
 func genaddress() (string, crypto.PrivKey) {
-	cr, err := crypto.New(types.GetSignName("", types.SECP256K1))
+	cr, err := crypto.Load(types.GetSignName("", types.SECP256K1), -1)
 	if err != nil {
 		panic(err)
 	}
@@ -234,8 +236,8 @@ func genaddress() (string, crypto.PrivKey) {
 	if err != nil {
 		panic(err)
 	}
-	addrto := address.PubKeyToAddress(privto.PubKey().Bytes())
-	return addrto.String(), privto
+	addrto := address.PubKeyToAddr(address.DefaultID, privKey.PubKey().Bytes())
+	return addrto, privto
 }
 
 func TestAddEmptyTx(t *testing.T) {
@@ -696,8 +698,8 @@ func TestCheckExpire1(t *testing.T) {
 	defer q.Close()
 	defer mem.Close()
 	mem.setHeader(&types.Header{Height: 50, BlockTime: 1e9 + 1})
-	ctx1 := *tx1
-	msg := mem.client.NewMessage("mempool", types.EventTx, &ctx1)
+	ctx1 := types.CloneTx(tx1)
+	msg := mem.client.NewMessage("mempool", types.EventTx, ctx1)
 	mem.client.Send(msg, true)
 	resp, _ := mem.client.Wait(msg)
 	if string(resp.GetData().(*types.Reply).GetMsg()) != types.ErrTxExpire.Error() {
@@ -791,7 +793,7 @@ func TestGetAddrTxs(t *testing.T) {
 		return
 	}
 
-	ad := address.PubKeyToAddress(privKey.PubKey().Bytes()).String()
+	ad := address.PubKeyToAddr(address.DefaultID, privKey.PubKey().Bytes())
 	addrs := []string{ad}
 	msg := mem.client.NewMessage("mempool", types.EventGetAddrTxs, &types.ReqAddrs{Addrs: addrs})
 	mem.client.Send(msg, true)
@@ -1134,6 +1136,18 @@ func blockchainProcess(q queue.Queue) {
 	}()
 }
 
+func rpcProcess(q queue.Queue) {
+	go func() {
+		client := q.Client()
+		client.Sub("rpc")
+		for msg := range client.Recv() {
+			switch msg.Ty {
+			case types.EventGetEvmNonce:
+				msg.Reply(client.NewMessage("", types.EventGetEvmNonce, &types.EvmAccountNonce{Nonce: int64(1)}))
+			}
+		}
+	}()
+}
 func execProcess(q queue.Queue) {
 	go func() {
 		client := q.Client()
@@ -1242,7 +1256,7 @@ func TestEventTxListByHash(t *testing.T) {
 	}
 }
 
-//BenchmarkGetTxList-8   	    1000	   1631315 ns/op
+// BenchmarkGetTxList-8   	    1000	   1631315 ns/op
 func BenchmarkGetTxList(b *testing.B) {
 
 	q, mem := initEnv(0)
@@ -1424,9 +1438,8 @@ func Test_addDelayTxFromBlock(t *testing.T) {
 	mem.addDelayTx(cache, block)
 	require.Equal(t, 0, len(cache.hashCache))
 	action.Value = &nty.NoneAction_CommitDelayTx{CommitDelayTx: &nty.CommitDelayTx{
-		DelayTx:                delayTx,
-		RelativeDelayTime:      1,
-		IsBlockHeightDelayTime: true,
+		DelayTx:             common.ToHex(types.Encode(delayTx)),
+		RelativeDelayHeight: 1,
 	}}
 
 	block.Txs[0].Payload = types.Encode(action)
@@ -1440,4 +1453,94 @@ func Test_addDelayTxFromBlock(t *testing.T) {
 	require.Equal(t, 11, int(delayTime))
 	require.True(t, ok)
 
+}
+
+func Test_sortEthSignTyTx(t *testing.T) {
+	pub, err := common.FromHex("0x04715e4e07d983c2d98eeac7018bce6e68ef9de25835340f6455f1b1c9686132ac54904f5e04b07966a256140a5f487c4aef3ddc461e02d58f90cc8baa49f9c7ca")
+	require.Nil(t, err)
+	pub2, err := common.FromHex("0x0490a89752545aa381c2db0979e3af3e365d5d82adc34f9b36b038d7e19f3e6d65dd6230f5f064b58b3dcf195e95fd4cfc1d39a28ede4c1df5b0300a73ccd2d32f")
+	require.Nil(t, err)
+	sig := &types.Signature{
+		Ty:     8452,
+		Pubkey: pub,
+	}
+	sig2 := &types.Signature{
+		Ty:     8452,
+		Pubkey: pub2,
+	}
+	tx1 := &types.Transaction{ChainID: 3999, Execer: []byte("coins"), Payload: types.Encode(transfer), Fee: 460000000, Expire: 0, To: toAddr, Nonce: 1, Signature: sig}
+	tx2 := &types.Transaction{ChainID: 3999, Execer: []byte("coins"), Payload: types.Encode(transfer), Fee: 100, Expire: 0, To: toAddr, Nonce: 2, Signature: sig}
+	tx3 := &types.Transaction{ChainID: 3999, Execer: []byte("coins"), Payload: types.Encode(transfer), Fee: 100000000, Expire: 0, To: toAddr, Nonce: 3, Signature: sig}
+	tx4 := &types.Transaction{ChainID: 3999, Execer: []byte("coins"), Payload: types.Encode(transfer), Fee: 100000000, Expire: 0, To: toAddr, Nonce: 4, Signature: sig}
+	tx5 := &types.Transaction{ChainID: 3999, Execer: []byte("coins"), Payload: types.Encode(transfer), Fee: 100000000, Expire: 0, To: toAddr, Nonce: 6, Signature: sig}
+	tx6 := &types.Transaction{ChainID: 3999, Execer: []byte("coins"), Payload: types.Encode(transfer), Fee: 100000000, Expire: 0, To: toAddr, Nonce: 1, Signature: sig2}
+	tx7 := &types.Transaction{ChainID: 3999, Execer: []byte("coins"), Payload: types.Encode(transfer), Fee: 100000000, Expire: 0, To: toAddr, Nonce: 2, Signature: sig2}
+	tx8 := &types.Transaction{ChainID: 3999, Execer: []byte("coins"), Payload: types.Encode(transfer), Fee: 100000000, Expire: 0, To: toAddr, Nonce: 4, Signature: sig2}
+	var txs []*types.Transaction
+	txs = append(txs, tx4, tx3, tx1, tx2, tx5)
+	_, mem := initEnv(1)
+	txs = mem.sortEthSignTyTx(txs)
+	//对排序后的结果进行校验
+	require.Equal(t, 4, len(txs))
+	require.Equal(t, txs[0].GetNonce(), tx1.GetNonce())
+	require.Equal(t, txs[1].GetNonce(), tx2.GetNonce())
+	require.Equal(t, txs[2].GetNonce(), tx3.GetNonce())
+	require.Equal(t, txs[3].GetNonce(), tx4.GetNonce())
+	txs = append(txs, tx4, tx3, tx1, tx2, tx5, tx6, tx7, tx8)
+	_, mem = initEnv(1)
+	txs = mem.sortEthSignTyTx(txs)
+	txs = mem.sortEthSignTyTx(txs)
+	require.Equal(t, 4+2, len(txs))
+}
+
+func TestCheckTxsNonce(t *testing.T) {
+	var err error
+	c, _ = crypto.Load(types.GetSignName("", types.SECP256K1ETH), -1)
+	key, _ := common.FromHex(hexPirv)
+	privKey, err = c.PrivKeyFromBytes(key)
+	assert.Nil(t, err)
+	tx0 := &types.Transaction{ChainID: 0, Execer: []byte("evm"), Payload: types.Encode(transfer), Fee: 460000000, Expire: 0, To: toAddr, Nonce: 0}
+	tx0.Sign(types.EncodeSignID(secp256k1eth.ID, eth.ID), privKey)
+	tx1 := &types.Transaction{ChainID: 0, Execer: []byte("evm"), Payload: types.Encode(transfer), Fee: 460000000, Expire: 0, To: toAddr, Nonce: 1}
+	tx1.Sign(types.EncodeSignID(secp256k1eth.ID, eth.ID), privKey)
+	tx2 := &types.Transaction{ChainID: 0, Execer: []byte("evm"), Payload: types.Encode(transfer), Fee: 460000002, Expire: 0, To: toAddr, Nonce: 1}
+	tx2.Sign(types.EncodeSignID(secp256k1eth.ID, eth.ID), privKey)
+	tx3 := &types.Transaction{ChainID: 0, Execer: []byte("evm"), Payload: types.Encode(transfer), Fee: 460000002 + 45999998, Expire: 0, To: toAddr, Nonce: 2}
+	tx3.Sign(types.EncodeSignID(secp256k1eth.ID, eth.ID), privKey)
+	_, mem := initEnv(10)
+	//测试nonce 较低的情况下进入mempool 检查
+	msg := mem.client.NewMessage("mempool", types.EventTx, tx0)
+	mem.client.Send(msg, true)
+	msg, _ = mem.client.Wait(msg)
+	reply := msg.GetData().(*types.Reply)
+	assert.False(t, reply.GetIsOk())
+	assert.Equal(t, "ErrNonceTooLow", string(reply.GetMsg()))
+
+	msg = mem.client.NewMessage("mempool", types.EventTx, tx1)
+	mem.client.Send(msg, true)
+	msg, _ = mem.client.Wait(msg)
+	reply = msg.GetData().(*types.Reply)
+	assert.True(t, reply.GetIsOk())
+	//相同的nonce的交易，在gas 不满足条件下，不允许通过过
+	msg = mem.client.NewMessage("mempool", types.EventTx, tx2)
+	mem.client.Send(msg, true)
+	msg, err = mem.client.Wait(msg)
+	assert.Nil(t, err)
+	reply = msg.GetData().(*types.Reply)
+	assert.False(t, reply.GetIsOk())
+	assert.Equal(t, "disable transaction acceleration", string(reply.GetMsg()))
+	txs := mem.GetLatestTx()
+	assert.Equal(t, 1, len(txs))
+	assert.Equal(t, txs[0].Hash(), tx1.Hash())
+	msg = mem.client.NewMessage("mempool", types.EventTx, tx3)
+	mem.client.Send(msg, true)
+	msg, err = mem.client.Wait(msg)
+	assert.Nil(t, err)
+	reply = msg.GetData().(*types.Reply)
+	assert.True(t, reply.GetIsOk())
+
+	//此时mempool 中应该之后tx3 ,tx1 已经被自动删除
+	txs = mem.GetLatestTx()
+	assert.Equal(t, 2, len(txs))
+	assert.Equal(t, txs[0].Hash(), tx1.Hash())
 }

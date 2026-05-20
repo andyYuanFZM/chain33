@@ -14,6 +14,13 @@ enableTypes=[]    #设置启用的加密插件名称，不配置启用所有
 secp256k1=0
 [crypto.sub.secp256k1] #支持插件子配置
 
+[crypto.sub.secp256k1eth]
+#兼容EVM链的链ID
+evmChainID=3999
+
+[address]
+defaultDriver="btc"
+
 [log]
 # 日志级别，支持debug(dbug)/info/warn/error(eror)/crit
 loglevel = "debug"
@@ -96,6 +103,7 @@ waitPid=false
 [p2p.sub.dht]
 seeds=[]
 port=13803
+verLimit=""
 
 
 [rpc]
@@ -116,6 +124,18 @@ certFile="cert.pem"
 # 私钥文件
 keyFile="key.pem"
 
+[rpc.sub.eth]
+#true 启用兼容eth模式
+enable=false
+# true:返回eth 交易哈希，false:返回chain33 交易哈希
+enableRlpTxHash=false
+httpAddr="localhost:8545"
+httpApi=["eth","web3","personal","admin","net"]
+# websocket 绑定地址
+wsAddr="localhost:8546"
+wsApi=["eth","web3","personal","admin","net"]
+# 自定义配置 web3_clientversion 版本
+web3CliVer=""
 [mempool]
 # mempool队列名称，可配，timeline，score，price
 name="timeline"
@@ -131,6 +151,11 @@ maxTxFeeRate=10000000
 maxTxFee=1000000000
 # 是否开启阶梯手续费
 isLevelFee=false
+
+[mver.mempool.ForkMaxTxFeeV1]
+# 单笔交易最大的手续费, 50 coins
+maxTxFee=5000000000
+
 
 [mempool.sub.timeline]
 # mempool缓存容量大小，默认10240
@@ -286,7 +311,8 @@ enableStat=false
 #是否开启MVCC插件
 enableMVCC=false
 alias=["token1:token","token2:token","token3:token"]
-
+#代理执行器地址
+proxyExecAddrss="0x0000000000000000000000000000000000200005"
 [exec.sub.token]
 #是否保存token交易信息
 saveTokenTxList=true
@@ -319,10 +345,16 @@ superManager=[
     "12qyocayNF7Lv6C9qW4avxs2E7U41fKSfv",
     "1Q8hGLfoGe63efeWa8fJ4Pnukhkngt6poK"
 ]
+#自治合约执行器可配置
+autonomyExec="autonomy"
 
 [exec.sub.autonomy]
 total="16htvcBNSEA7fZhAdLJphDwQRQJaHpyHTp"
 useBalance=false
+
+[exec.sub.coins]
+#允许evm执行器操作coins
+friendExecer=["evm"]
 
 [metrics]
 #是否使能发送metrics数据的发送

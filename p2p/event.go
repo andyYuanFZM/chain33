@@ -49,7 +49,7 @@ func (mgr *Manager) handleSysEvent() {
 			}
 			mgr.pub2P2P(msg, p2pTy)
 
-		case types.EventPubTopicMsg, types.EventFetchTopics, types.EventRemoveTopic, types.EventSubTopic:
+		case types.EventPubTopicMsg, types.EventFetchTopics, types.EventRemoveTopic, types.EventSubTopic, types.EventAddBlacklist, types.EventDelBlacklist, types.EventShowBlacklist:
 			p2pTy := mgr.p2pCfg.Types[0]
 			mgr.pub2P2P(msg, p2pTy)
 
@@ -75,28 +75,32 @@ func (mgr *Manager) handleP2PSub() {
 }
 
 // PubBroadCast 兼容多种类型p2p广播消息, 避免重复接交易或者区块
-func (mgr *Manager) PubBroadCast(hash string, data interface{}, eventTy int) error {
+func (mgr *Manager) PubBroadCast(hash string, data interface{}, eventTy int) (*queue.Message, error) {
 
-	exist, _ := mgr.broadcastFilter.ContainsOrAdd(hash, true)
-	// eventTy, 交易=1, 区块=54
-	//log.Debug("PubBroadCast", "eventTy", eventTy, "hash", hash, "exist", exist)
-	if exist {
-		return nil
+	if len(mgr.p2pCfg.Types) > 1 {
+		exist, _ := mgr.broadcastFilter.ContainsOrAdd(hash, struct{}{})
+		if exist {
+			return nil, nil
+		}
 	}
+
 	var err error
+	var msg *queue.Message
 	if eventTy == types.EventTx {
 		//同步模式发送交易，但不需要进行等待回复，目的是为了在消息队列内部使用高速模式
-		err = mgr.Client.Send(mgr.Client.NewMessage("mempool", types.EventTx, data), true)
+		msg = mgr.Client.NewMessage("mempool", types.EventTx, data)
+		err = mgr.Client.Send(msg, true)
 	} else if eventTy == types.EventBroadcastAddBlock {
-		err = mgr.Client.Send(mgr.Client.NewMessage("blockchain", types.EventBroadcastAddBlock, data), true)
+		msg = mgr.Client.NewMessage("blockchain", types.EventBroadcastAddBlock, data)
+		err = mgr.Client.Send(msg, true)
 	}
 	if err != nil {
 		log.Error("PubBroadCast", "eventTy", eventTy, "sendMsgErr", err)
+		return nil, err
 	}
-	return err
+	return msg, nil
 }
 
-//
 func (mgr *Manager) pub2All(msg *queue.Message) {
 
 	for _, ty := range mgr.p2pCfg.Types {
@@ -105,7 +109,6 @@ func (mgr *Manager) pub2All(msg *queue.Message) {
 
 }
 
-//
 func (mgr *Manager) pub2P2P(msg *queue.Message, p2pType string) {
 
 	mgr.PubSub.Pub(msg, p2pType)

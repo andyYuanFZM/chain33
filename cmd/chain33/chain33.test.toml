@@ -3,13 +3,20 @@ TestNet=true
 CoinSymbol="bty"
 TxHeight=true
 
+[address]
+defaultDriver="btc"
+[address.enableHeight]
+eth=0
+
 # crypto模块配置
 [crypto]
 enableTypes=[]    #设置启用的加密插件名称，不配置启用所有
 [crypto.enableHeight]  #配置已启用插件的启用高度，不配置采用默认高度0， 负数表示不启用
 secp256k1=0
 [crypto.sub.secp256k1] #支持插件子配置
-
+[crypto.sub.secp256k1eth]
+#兼容EVM链的链ID
+evmChainID=3999
 [log]
 # 日志级别，支持debug(dbug)/info/warn/error(eror)/crit
 loglevel = "debug"
@@ -36,7 +43,7 @@ defCacheSize=128
 maxFetchBlockNum=128
 timeoutSeconds=5
 batchBlockNum=128
-driver="memdb"
+driver="leveldb"
 dbPath="datadir"
 dbCache=64
 isStrongConsistency=true
@@ -59,7 +66,7 @@ enableIfDelLocalChunk=false
 [p2p]
 types=[ "dht"]
 enable=true
-driver="memdb"
+driver="leveldb"
 dbPath="datadir/addrbook"
 dbCache=4
 grpcLogFile="grpc33.log"
@@ -77,17 +84,28 @@ enableTLS=false
 certFile="cert.pem"
 keyFile="key.pem"
 
+[rpc.sub.eth]
+httpAddr="localhost:8545"
+httpApi=["eth","web3","personal","admin","net"]
+# websocket 绑定地址
+wsAddr="localhost:8546"
+wsApi=["eth","web3","personal","admin","net"]
+
 [mempool]
 name="timeline"
 poolCacheSize=10240
-# 最小得交易手续费率，这个没有默认值，必填，一般是0.001 coins
+# 最小得交易手续费率，免交易费设为0
 minTxFeeRate=100000
 # 最大的交易手续费率, 0.1 coins
 maxTxFeeRate=10000000
 # 单笔交易最大的手续费, 10 coins
 maxTxFee=1000000000
-maxTxNumPerAccount=100
+maxTxNumPerAccount=10240
 isLevelFee=false
+
+[mver.mempool.ForkMaxTxFeeV1]
+# 单笔交易最大的手续费, 50 coins
+maxTxFee=5000000000
 
 [mempool.sub.timeline]
 poolCacheSize=10240
@@ -143,6 +161,7 @@ targetTimePerBlock = 2
 genesis="14KEKbYtKKQm4wMthSK9J4La4nAiidGozt"
 genesisBlockTime=1514533394
 hotkeyAddr="12qyocayNF7Lv6C9qW4avxs2E7U41fKSfv"
+benchMode=false
 waitTxMs=10
 
 [consensus.sub.ticket]
@@ -164,7 +183,7 @@ count=10000
 
 [store]
 name="mavl"
-driver="memdb"
+driver="leveldb"
 dbPath="datadir/mavltree"
 dbCache=128
 
@@ -182,7 +201,7 @@ tkCloseCacheLen=100000
 
 [wallet]
 minFee=1000000
-driver="memdb"
+driver="leveldb"
 dbPath="datadir/wallet"
 dbCache=16
 signType="secp256k1"
@@ -192,8 +211,14 @@ coinType="bty"
 minerwhitelist=["*"]
 
 [exec]
+#交易费相关统一在mempool中配置
+#是否开启stat插件
 enableStat=false
+#是否开启MVCC插件
 enableMVCC=false
+alias=["token1:token","token2:token","token3:token"]
+#代理执行器地址
+proxyExecAddress="0x0000000000000000000000000000000000200005"
 
 [exec.sub.token]
 saveTokenTxList=true
@@ -227,6 +252,17 @@ superManager=[
 [exec.sub.autonomy]
 total="16htvcBNSEA7fZhAdLJphDwQRQJaHpyHTp"
 useBalance=false
+
+[exec.sub.coins]
+#允许evm执行器操作coins
+friendExecer=["evm"]
+
+[exec.sub.evm]
+evmGasLimit=8000000
+##evm内部调试输出，指令级的，默认关闭,0：关闭；1：打开
+#evmDebugEnable=1
+ethMapFromExecutor="coins"
+ethMapFromSymbol="bty"
 
 [health]
 listenAddr="localhost:8805"

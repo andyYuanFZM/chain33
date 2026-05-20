@@ -13,13 +13,14 @@ import (
 	"bytes"
 	"reflect"
 
+	nonetypes "github.com/33cn/chain33/system/dapp/none/types"
+
 	"github.com/33cn/chain33/account"
 	"github.com/33cn/chain33/client"
 	"github.com/33cn/chain33/client/api"
 	"github.com/33cn/chain33/common/address"
 	dbm "github.com/33cn/chain33/common/db"
 	log "github.com/33cn/chain33/common/log/log15"
-	nonetypes "github.com/33cn/chain33/system/dapp/none/types"
 	"github.com/33cn/chain33/types"
 )
 
@@ -52,7 +53,7 @@ type Driver interface {
 	SetName(string)
 	SetCurrentExecName(string)
 	Allow(tx *types.Transaction, index int) error
-	IsFriend(myexec []byte, writekey []byte, othertx *types.Transaction) bool
+	IsFriend(selfexec []byte, writekey []byte, othertx *types.Transaction) bool
 	GetActionName(tx *types.Transaction) string
 	SetEnv(height, blocktime int64, difficulty uint64)
 	SetBlockInfo([]byte, []byte, int64)
@@ -100,7 +101,7 @@ type DriverBase struct {
 	ety                  types.ExecutorType
 }
 
-//Upgrade default upgrade only print a message
+// Upgrade default upgrade only print a message
 func (d *DriverBase) Upgrade() (*types.LocalDBSet, error) {
 	blog.Info("upgrade ", "dapp", d.GetName())
 	return nil, nil
@@ -119,13 +120,13 @@ func (d *DriverBase) GetExecutorType() types.ExecutorType {
 	return d.ety
 }
 
-//ExecutorOrder 执行顺序, 如果要使用 ExecLocalSameTime
-//那么会同时执行 ExecLocal
+// ExecutorOrder 执行顺序, 如果要使用 ExecLocalSameTime
+// 那么会同时执行 ExecLocal
 func (d *DriverBase) ExecutorOrder() int64 {
 	return 0
 }
 
-//GetLastHash 获取最后区块的hash，主链和平行链不同
+// GetLastHash 获取最后区块的hash，主链和平行链不同
 func (d *DriverBase) GetLastHash() []byte {
 	types.AssertConfig(d.api)
 	cfg := d.api.GetConfig()
@@ -135,7 +136,7 @@ func (d *DriverBase) GetLastHash() []byte {
 	return d.parentHash
 }
 
-//GetParentHash 获取上一个区块的hash
+// GetParentHash 获取上一个区块的hash
 func (d *DriverBase) GetParentHash() []byte {
 	return d.parentHash
 }
@@ -175,7 +176,7 @@ func (d *DriverBase) SetEnv(height, blocktime int64, difficulty uint64) {
 	d.difficulty = difficulty
 }
 
-//SetBlockInfo 设置区块的信息
+// SetBlockInfo 设置区块的信息
 func (d *DriverBase) SetBlockInfo(parentHash, mainHash []byte, mainHeight int64) {
 	d.parentHash = parentHash
 	d.mainHash = mainHash
@@ -207,7 +208,7 @@ func (d *DriverBase) SetChild(e Driver) {
 func (d *DriverBase) ExecLocal(tx *types.Transaction, receipt *types.ReceiptData, index int) (*types.LocalDBSet, error) {
 	lset, err := d.callLocal("ExecLocal_", tx, receipt, index)
 	if err != nil || lset == nil { // 不能向上层返回LocalDBSet为nil, 以及error
-		blog.Debug("call ExecLocal", "tx.Execer", string(tx.Execer), "err", err)
+		//blog.Debug("call ExecLocal", "tx.Execer", string(tx.Execer), "err", err)
 		return &types.LocalDBSet{}, nil
 	}
 	return lset, nil
@@ -226,11 +227,6 @@ func (d *DriverBase) ExecDelLocal(tx *types.Transaction, receipt *types.ReceiptD
 func (d *DriverBase) callLocal(prefix string, tx *types.Transaction, receipt *types.ReceiptData, index int) (set *types.LocalDBSet, err error) {
 	if d.ety == nil {
 		return nil, types.ErrActionNotSupport
-	}
-
-	// 除了none合约自定义的交易类型，其他的交易仅做存证，不执行
-	if nonetypes.NoneX == d.GetName() && d.ety.ActionName(tx) == nonetypes.UnknownActionName {
-		return &types.LocalDBSet{}, nil
 	}
 
 	if d.child.CheckReceiptExecOk() {
@@ -285,7 +281,7 @@ func CheckAddress(cfg *types.Chain33Config, addr string, height int64) error {
 	if IsDriverAddress(addr, height) {
 		return nil
 	}
-	err := address.CheckAddress(addr)
+	err := address.CheckAddress(addr, height)
 	if !cfg.IsFork(height, "ForkMultiSignAddress") && err == address.ErrCheckVersion {
 		return nil
 	}
@@ -301,10 +297,7 @@ func (d *DriverBase) Exec(tx *types.Transaction, index int) (receipt *types.Rece
 	if d.ety == nil {
 		return nil, nil
 	}
-	// 除了none合约自定义的交易类型，其他的交易仅做存证，不执行
-	if nonetypes.NoneX == d.GetName() && d.ety.ActionName(tx) == nonetypes.UnknownActionName {
-		return nil, nil
-	}
+
 	defer func() {
 		if r := recover(); r != nil {
 			blog.Error("call exec error", "tx.exec", string(tx.Execer), "info", r)
@@ -318,6 +311,10 @@ func (d *DriverBase) Exec(tx *types.Transaction, index int) (receipt *types.Rece
 	}
 
 	name, value, err := d.ety.DecodePayloadValue(tx)
+	// 存证类型交易不执行
+	if name == nonetypes.UnknownActionName {
+		return nil, nil
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -387,7 +384,7 @@ func (d *DriverBase) GetTxGroup(index int) ([]*types.Transaction, error) {
 	for i := index; i >= 0 && i >= index-c; i-- {
 		if bytes.Equal(d.txs[i].Header, d.txs[i].Hash()) { //find header
 			txgroup := types.Transactions{Txs: d.txs[i : i+c]}
-			err := txgroup.Check(cfg, d.GetHeight(), cfg.GetMinTxFeeRate(), cfg.GetMaxTxFee())
+			err := txgroup.Check(cfg, d.GetHeight(), cfg.GetMinTxFeeRate(), cfg.GetMaxTxFee(d.GetHeight()))
 			if err != nil {
 				return nil, err
 			}
@@ -512,7 +509,7 @@ func (d *DriverBase) CheckReceiptExecOk() bool {
 	return false
 }
 
-//AddRollbackKV add rollback kv
+// AddRollbackKV add rollback kv
 func (d *DriverBase) AddRollbackKV(tx *types.Transaction, execer []byte, kvs []*types.KeyValue) []*types.KeyValue {
 	k := types.CalcRollbackKey(types.GetRealExecName(execer), tx.Hash())
 	kvc := NewKVCreator(d.GetLocalDB(), types.CalcLocalPrefix(execer), k)
@@ -521,7 +518,7 @@ func (d *DriverBase) AddRollbackKV(tx *types.Transaction, execer []byte, kvs []*
 	return kvc.KVList()
 }
 
-//DelRollbackKV del rollback kv when exec_del_local
+// DelRollbackKV del rollback kv when exec_del_local
 func (d *DriverBase) DelRollbackKV(tx *types.Transaction, execer []byte) ([]*types.KeyValue, error) {
 	krollback := types.CalcRollbackKey(types.GetRealExecName(execer), tx.Hash())
 	kvc := NewKVCreator(d.GetLocalDB(), types.CalcLocalPrefix(execer), krollback)

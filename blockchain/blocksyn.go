@@ -16,11 +16,11 @@ import (
 	"github.com/33cn/chain33/types"
 )
 
-//var
+// var
 var (
 	BackBlockNum            int64 = 128                  //节点高度不增加时向后取blocks的个数
 	BackwardBlockNum        int64 = 16                   //本节点高度不增加时并且落后peer的高度数
-	checkHeightNoIncSeconds int64 = 5 * 60               //高度不增长时的检测周期目前暂定5分钟
+	checkHeightNoIncSeconds int64 = 200                  //高度不增长时的检测周期
 	checkBlockHashSeconds   int64 = 1 * 60               //1分钟检测一次tip hash和peer 对应高度的hash是否一致
 	fetchPeerListSeconds    int64 = 5                    //5 秒获取一个peerlist
 	MaxRollBlockNum         int64 = 10000                //最大回退block数量
@@ -32,23 +32,24 @@ var (
 	synlog = chainlog.New("submodule", "syn")
 )
 
-//PeerInfo blockchain模块需要保存的peerinfo
+// PeerInfo blockchain模块需要保存的peerinfo
 type PeerInfo struct {
 	Name       string
 	ParentHash []byte
 	Height     int64
 	Hash       []byte
+	choice     *types.SnowChoice
 }
 
-//PeerInfoList 节点列表
+// PeerInfoList 节点列表
 type PeerInfoList []*PeerInfo
 
-//Len 长度
+// Len 长度
 func (list PeerInfoList) Len() int {
 	return len(list)
 }
 
-//Less 小于
+// Less 小于
 func (list PeerInfoList) Less(i, j int) bool {
 	if list[i].Height < list[j].Height {
 		return true
@@ -59,14 +60,14 @@ func (list PeerInfoList) Less(i, j int) bool {
 	}
 }
 
-//Swap 交换
+// Swap 交换
 func (list PeerInfoList) Swap(i, j int) {
 	temp := list[i]
 	list[i] = list[j]
 	list[j] = temp
 }
 
-//FaultPeerInfo 可疑故障节点信息
+// FaultPeerInfo 可疑故障节点信息
 type FaultPeerInfo struct {
 	Peer        *PeerInfo
 	FaultHeight int64
@@ -75,7 +76,7 @@ type FaultPeerInfo struct {
 	ReqFlag     bool
 }
 
-//BestPeerInfo 用于记录最优链的信息
+// BestPeerInfo 用于记录最优链的信息
 type BestPeerInfo struct {
 	Peer        *PeerInfo
 	Height      int64
@@ -85,18 +86,18 @@ type BestPeerInfo struct {
 	IsBestChain bool
 }
 
-//BlockOnChain ...
-//记录最新区块上链的时间，长时间没有更新需要做对应的超时处理
-//主要是处理联盟链区块高度相差一个区块
-//整个网络长时间不出块时需要主动去获取最新的区块
-//BlockOnChain struct
+// BlockOnChain ...
+// 记录最新区块上链的时间，长时间没有更新需要做对应的超时处理
+// 主要是处理联盟链区块高度相差一个区块
+// 整个网络长时间不出块时需要主动去获取最新的区块
+// BlockOnChain struct
 type BlockOnChain struct {
 	sync.RWMutex
 	Height      int64
 	OnChainTime int64
 }
 
-//initOnChainTimeout 初始化
+// initOnChainTimeout 初始化
 func (chain *BlockChain) initOnChainTimeout() {
 	chain.blockOnChain.Lock()
 	defer chain.blockOnChain.Unlock()
@@ -105,7 +106,7 @@ func (chain *BlockChain) initOnChainTimeout() {
 	chain.blockOnChain.OnChainTime = types.Now().Unix()
 }
 
-//OnChainTimeout 最新区块长时间没有更新并超过设置的超时时间
+// OnChainTimeout 最新区块长时间没有更新并超过设置的超时时间
 func (chain *BlockChain) OnChainTimeout(height int64) bool {
 	chain.blockOnChain.Lock()
 	defer chain.blockOnChain.Unlock()
@@ -127,7 +128,7 @@ func (chain *BlockChain) OnChainTimeout(height int64) bool {
 	return false
 }
 
-//SynRoutine 同步事务
+// SynRoutine 同步事务
 func (chain *BlockChain) SynRoutine() {
 	//获取peerlist的定时器，默认1分钟
 	fetchPeerListTicker := time.NewTicker(time.Duration(fetchPeerListSeconds) * time.Second)
@@ -160,6 +161,9 @@ func (chain *BlockChain) SynRoutine() {
 	//30s尝试从peer节点请求ChunkRecord
 	chunkRecordSynTicker := time.NewTicker(30 * time.Second)
 	defer chunkRecordSynTicker.Stop()
+
+	chain.UpdatesynBlkHeight(chain.GetBlockHeight())
+
 	//节点下载模式
 	go chain.DownLoadBlocks()
 
@@ -186,8 +190,10 @@ func (chain *BlockChain) SynRoutine() {
 
 		case <-checkBlockHashTicker.C:
 			//synlog.Info("checkBlockHashTicker")
-			chain.tickerwg.Add(1)
-			go chain.CheckTipBlockHash()
+			if chain.GetDownloadSyncStatus() != forkChainDetectMode {
+				chain.tickerwg.Add(1)
+				go chain.CheckTipBlockHash()
+			}
 
 			//定时检查系统时间，如果系统时间有问题，那么会有一个报警
 		case <-checkClockDriftTicker.C:
@@ -221,7 +227,8 @@ P2P区块收到这个消息后，会向blockchain 模块回复， EventReply。
 会发送送EventAddBlocks(types.Blocks) 给 blockchain 模块，
 blockchain 模块回复 EventReply
 syncOrfork:true fork分叉处理，不需要处理请求block的个数
-          :fasle 区块同步处理，一次请求128个block
+
+	:fasle 区块同步处理，一次请求128个block
 */
 func (chain *BlockChain) FetchBlock(start int64, end int64, pid []string, syncOrfork bool) (err error) {
 	if chain.client == nil {
@@ -295,8 +302,8 @@ func (chain *BlockChain) FetchBlock(start int64, end int64, pid []string, syncOr
 	return resp.Err()
 }
 
-//FetchPeerList 从p2p模块获取peerlist，用于获取active链上最新的高度。
-//如果没有收到广播block就主动向p2p模块发送请求
+// FetchPeerList 从p2p模块获取peerlist，用于获取active链上最新的高度。
+// 如果没有收到广播block就主动向p2p模块发送请求
 func (chain *BlockChain) FetchPeerList() {
 	defer chain.tickerwg.Done()
 	err := chain.fetchPeerList()
@@ -331,8 +338,8 @@ func (chain *BlockChain) fetchPeerList() error {
 
 	var peerInfoList PeerInfoList
 	for _, peer := range peerlist.GetPeers() {
-		//过滤掉自己和小于自己5个高度的节点
-		if peer == nil || peer.Self || curheigt > peer.Header.Height+5 {
+		//过滤掉自己和小于自己128高度的节点
+		if peer == nil || peer.Self || curheigt > peer.Header.Height+128 {
 			continue
 		}
 		var peerInfo PeerInfo
@@ -340,6 +347,7 @@ func (chain *BlockChain) fetchPeerList() error {
 		peerInfo.ParentHash = peer.Header.ParentHash
 		peerInfo.Height = peer.Header.Height
 		peerInfo.Hash = peer.Header.Hash
+		peerInfo.choice = peer.Finalized
 		peerInfoList = append(peerInfoList, &peerInfo)
 	}
 	//peerlist中没有比自己节点高的就不做处理直接返回
@@ -363,38 +371,38 @@ func (chain *BlockChain) fetchPeerList() error {
 	return nil
 }
 
-//GetRcvLastCastBlkHeight 存储广播的block最新高度
+// GetRcvLastCastBlkHeight 存储广播的block最新高度
 func (chain *BlockChain) GetRcvLastCastBlkHeight() int64 {
 	chain.castlock.Lock()
 	defer chain.castlock.Unlock()
 	return chain.rcvLastBlockHeight
 }
 
-//UpdateRcvCastBlkHeight 更新广播的block最新高度
+// UpdateRcvCastBlkHeight 更新广播的block最新高度
 func (chain *BlockChain) UpdateRcvCastBlkHeight(height int64) {
 	chain.castlock.Lock()
 	defer chain.castlock.Unlock()
 	chain.rcvLastBlockHeight = height
 }
 
-//GetsynBlkHeight 存储已经同步到db的block高度
+// GetsynBlkHeight 存储已经同步到db的block高度
 func (chain *BlockChain) GetsynBlkHeight() int64 {
 	chain.synBlocklock.Lock()
 	defer chain.synBlocklock.Unlock()
 	return chain.synBlockHeight
 }
 
-//UpdatesynBlkHeight 更新已经同步到db的block高度
+// UpdatesynBlkHeight 更新已经同步到db的block高度
 func (chain *BlockChain) UpdatesynBlkHeight(height int64) {
 	chain.synBlocklock.Lock()
 	defer chain.synBlocklock.Unlock()
 	chain.synBlockHeight = height
 }
 
-//GetPeerMaxBlkHeight 获取peerlist中合法的最新block高度
+// GetPeerMaxBlkHeight 获取peerlist中合法的最新block高度
 func (chain *BlockChain) GetPeerMaxBlkHeight() int64 {
-	chain.peerMaxBlklock.Lock()
-	defer chain.peerMaxBlklock.Unlock()
+	chain.peerMaxBlklock.RLock()
+	defer chain.peerMaxBlklock.RUnlock()
 
 	//获取peerlist中最高的高度，peerlist是已经按照高度排序了的。
 	if chain.peerList != nil {
@@ -417,10 +425,10 @@ func (chain *BlockChain) GetPeerMaxBlkHeight() int64 {
 	return -1
 }
 
-//GetPeerInfo 通过peerid获取peerinfo
+// GetPeerInfo 通过peerid获取peerinfo
 func (chain *BlockChain) GetPeerInfo(pid string) *PeerInfo {
-	chain.peerMaxBlklock.Lock()
-	defer chain.peerMaxBlklock.Unlock()
+	chain.peerMaxBlklock.RLock()
+	defer chain.peerMaxBlklock.RUnlock()
 
 	//获取peerinfo
 	if chain.peerList != nil {
@@ -433,10 +441,37 @@ func (chain *BlockChain) GetPeerInfo(pid string) *PeerInfo {
 	return nil
 }
 
-//GetMaxPeerInfo 获取peerlist中最高节点的peerinfo
+// getForkDetectPeer 区块高度次大节点
+func (chain *BlockChain) getForkComparePeer() PeerInfo {
+
+	chain.peerMaxBlklock.RLock()
+	defer chain.peerMaxBlklock.RUnlock()
+
+	if chain.peerList.Len() == 0 {
+		return PeerInfo{}
+	} else if chain.peerList.Len() == 1 {
+		return *chain.peerList[0]
+	} else {
+		return *chain.peerList[chain.peerList.Len()-2]
+	}
+}
+
+func (chain *BlockChain) getActivePeersByHeight(height int64) []string {
+	chain.peerMaxBlklock.RLock()
+	defer chain.peerMaxBlklock.RUnlock()
+	peers := make([]string, 0, 8)
+	for _, peer := range chain.peerList {
+		if peer.Height >= height {
+			peers = append(peers, peer.Name)
+		}
+	}
+	return peers
+}
+
+// GetMaxPeerInfo 获取peerlist中最高节点的peerinfo
 func (chain *BlockChain) GetMaxPeerInfo() *PeerInfo {
-	chain.peerMaxBlklock.Lock()
-	defer chain.peerMaxBlklock.Unlock()
+	chain.peerMaxBlklock.RLock()
+	defer chain.peerMaxBlklock.RUnlock()
 
 	//获取peerlist中高度最高的peer，peerlist是已经按照高度排序了的。
 	if chain.peerList != nil {
@@ -459,10 +494,17 @@ func (chain *BlockChain) GetMaxPeerInfo() *PeerInfo {
 	return nil
 }
 
-//GetPeers 获取所有peers
+// GetPeerCount get peer count
+func (chain *BlockChain) GetPeerCount() int {
+	chain.peerMaxBlklock.RLock()
+	defer chain.peerMaxBlklock.RUnlock()
+	return chain.peerList.Len()
+}
+
+// GetPeers 获取所有peers
 func (chain *BlockChain) GetPeers() PeerInfoList {
-	chain.peerMaxBlklock.Lock()
-	defer chain.peerMaxBlklock.Unlock()
+	chain.peerMaxBlklock.RLock()
+	defer chain.peerMaxBlklock.RUnlock()
 
 	//获取peerinfo
 	var peers PeerInfoList
@@ -473,10 +515,10 @@ func (chain *BlockChain) GetPeers() PeerInfoList {
 	return peers
 }
 
-//GetPeersMap 获取peers的map列表方便查找
+// GetPeersMap 获取peers的map列表方便查找
 func (chain *BlockChain) GetPeersMap() map[string]bool {
-	chain.peerMaxBlklock.Lock()
-	defer chain.peerMaxBlklock.Unlock()
+	chain.peerMaxBlklock.RLock()
+	defer chain.peerMaxBlklock.RUnlock()
 	peersmap := make(map[string]bool)
 
 	if chain.peerList != nil {
@@ -487,7 +529,7 @@ func (chain *BlockChain) GetPeersMap() map[string]bool {
 	return peersmap
 }
 
-//IsFaultPeer 判断指定pid是否在故障faultPeerList中
+// IsFaultPeer 判断指定pid是否在故障faultPeerList中
 func (chain *BlockChain) IsFaultPeer(pid string) bool {
 	chain.faultpeerlock.Lock()
 	defer chain.faultpeerlock.Unlock()
@@ -495,21 +537,7 @@ func (chain *BlockChain) IsFaultPeer(pid string) bool {
 	return chain.faultPeerList[pid] != nil
 }
 
-//IsErrExecBlock 判断此block是否被记录在本节点执行错误。
-func (chain *BlockChain) IsErrExecBlock(height int64, hash []byte) (bool, error) {
-	chain.faultpeerlock.Lock()
-	defer chain.faultpeerlock.Unlock()
-
-	//循环遍历故障peerlist，尝试检测故障peer是否已经恢复
-	for _, faultpeer := range chain.faultPeerList {
-		if faultpeer.FaultHeight == height && bytes.Equal(hash, faultpeer.FaultHash) {
-			return true, faultpeer.ErrInfo
-		}
-	}
-	return false, nil
-}
-
-//GetFaultPeer 获取指定pid是否在故障faultPeerList中
+// GetFaultPeer 获取指定pid是否在故障faultPeerList中
 func (chain *BlockChain) GetFaultPeer(pid string) *FaultPeerInfo {
 	chain.faultpeerlock.Lock()
 	defer chain.faultpeerlock.Unlock()
@@ -517,8 +545,8 @@ func (chain *BlockChain) GetFaultPeer(pid string) *FaultPeerInfo {
 	return chain.faultPeerList[pid]
 }
 
-//RecoveryFaultPeer 尝试恢复故障peer节点，定时从出错的peer获取出错block的头信息。
-//看对应的block是否有更新。有更新就说明故障peer节点已经恢复ok
+// RecoveryFaultPeer 尝试恢复故障peer节点，定时从出错的peer获取出错block的头信息。
+// 看对应的block是否有更新。有更新就说明故障peer节点已经恢复ok
 func (chain *BlockChain) RecoveryFaultPeer() {
 	chain.faultpeerlock.Lock()
 	defer chain.faultpeerlock.Unlock()
@@ -546,7 +574,7 @@ func (chain *BlockChain) RecoveryFaultPeer() {
 	}
 }
 
-//AddFaultPeer 添加故障节点到故障FaultPeerList中
+// AddFaultPeer 添加故障节点到故障FaultPeerList中
 func (chain *BlockChain) AddFaultPeer(faultpeer *FaultPeerInfo) {
 	chain.faultpeerlock.Lock()
 	defer chain.faultpeerlock.Unlock()
@@ -560,7 +588,7 @@ func (chain *BlockChain) AddFaultPeer(faultpeer *FaultPeerInfo) {
 	synlog.Debug("AddFaultPeer new", "pid", faultpeer.Peer.Name, "FaultHeight", faultpeer.FaultHeight, "FaultHash", common.ToHex(faultpeer.FaultHash), "Err", faultpeer.ErrInfo)
 }
 
-//RemoveFaultPeer 此pid对应的故障已经修复，将此pid从故障列表中移除
+// RemoveFaultPeer 此pid对应的故障已经修复，将此pid从故障列表中移除
 func (chain *BlockChain) RemoveFaultPeer(pid string) {
 	chain.faultpeerlock.Lock()
 	defer chain.faultpeerlock.Unlock()
@@ -569,7 +597,7 @@ func (chain *BlockChain) RemoveFaultPeer(pid string) {
 	delete(chain.faultPeerList, pid)
 }
 
-//UpdateFaultPeer 更新此故障peer的请求标志位
+// UpdateFaultPeer 更新此故障peer的请求标志位
 func (chain *BlockChain) UpdateFaultPeer(pid string, reqFlag bool) {
 	chain.faultpeerlock.Lock()
 	defer chain.faultpeerlock.Unlock()
@@ -580,7 +608,7 @@ func (chain *BlockChain) UpdateFaultPeer(pid string, reqFlag bool) {
 	}
 }
 
-//RecordFaultPeer 当blcok执行出错时，记录出错block高度，hash值，以及出错信息和对应的peerid
+// RecordFaultPeer 当blcok执行出错时，记录出错block高度，hash值，以及出错信息和对应的peerid
 func (chain *BlockChain) RecordFaultPeer(pid string, height int64, hash []byte, err error) {
 
 	var faultnode FaultPeerInfo
@@ -599,7 +627,7 @@ func (chain *BlockChain) RecordFaultPeer(pid string, height int64, hash []byte, 
 	chain.AddFaultPeer(&faultnode)
 }
 
-//SynBlocksFromPeers blockSynSeconds时间检测一次本节点的height是否有增长，没有增长就需要通过对端peerlist获取最新高度，发起同步
+// SynBlocksFromPeers blockSynSeconds时间检测一次本节点的height是否有增长，没有增长就需要通过对端peerlist获取最新高度，发起同步
 func (chain *BlockChain) SynBlocksFromPeers() {
 
 	curheight := chain.GetBlockHeight()
@@ -633,20 +661,9 @@ func (chain *BlockChain) SynBlocksFromPeers() {
 		synlog.Info("SynBlocksFromPeers", "curheight", curheight, "LastCastBlkHeight", RcvLastCastBlkHeight, "peerMaxBlkHeight", peerMaxBlkHeight)
 		pids := chain.GetBestChainPids()
 		if pids != nil {
-			recvChunk := chain.GetCurRecvChunkNum()
-			curShouldChunk, _, _ := chain.CalcChunkInfo(curheight + 1)
-			// TODO 后期可修改为同步节点不使用FetchChunkBlock，即让对端节点去查找具体的chunk，这里不做区分
-			if !chain.cfg.DisableShard && chain.cfg.EnableFetchP2pstore &&
-				curheight+MaxRollBlockNum < peerMaxBlkHeight && recvChunk >= curShouldChunk {
-				err := chain.FetchChunkBlock(curheight+1, peerMaxBlkHeight, pids, false)
-				if err != nil {
-					synlog.Error("SynBlocksFromPeers FetchChunkBlock", "err", err)
-				}
-			} else {
-				err := chain.FetchBlock(curheight+1, peerMaxBlkHeight, pids, false)
-				if err != nil {
-					synlog.Error("SynBlocksFromPeers FetchBlock", "err", err)
-				}
+			err := chain.FetchBlock(curheight+1, peerMaxBlkHeight, pids, false)
+			if err != nil {
+				synlog.Error("SynBlocksFromPeers FetchBlock", "err", err)
 			}
 		} else {
 			synlog.Info("SynBlocksFromPeers GetBestChainPids is nil")
@@ -654,56 +671,127 @@ func (chain *BlockChain) SynBlocksFromPeers() {
 	}
 }
 
-//CheckHeightNoIncrease 在规定时间本链的高度没有增长，但peerlist中最新高度远远高于本节点高度，
-//可能当前链是在分支链上,需从指定最长链的peer向后请求指定数量的blockheader
-//请求bestchain.Height -BackBlockNum -- bestchain.Height的header
-//需要考虑收不到分叉之后的第一个广播block，这样就会导致后面的广播block都在孤儿节点中了。
+// Detect if run in fork chain, try to correct
+func (chain *BlockChain) forkChainDetection(prevMode int) {
+
+	// restore download mode
+	defer chain.UpdateDownloadSyncStatus(prevMode)
+
+	cmpPeer := chain.getForkComparePeer()
+	for cmpPeer.Height == 0 {
+		select {
+		case <-chain.quit:
+			return
+		default:
+			time.Sleep(time.Second * 5)
+			cmpPeer = chain.getForkComparePeer()
+		}
+
+	}
+	localHeight := chain.GetBlockHeight()
+	chainlog.Debug("forkDetectInfo", "height", localHeight, "peerHeight", cmpPeer.Height)
+	if cmpPeer.Height < localHeight+BackwardBlockNum {
+		return
+	}
+
+	if err := chain.FetchBlockHeaders(localHeight-BackwardBlockNum, localHeight, cmpPeer.Name); err != nil {
+		chainlog.Error("forkDetectFetchHeaders", "err", err)
+	}
+
+	// wait for finding fork point
+	var forkHeight int64
+	select {
+	case <-time.After(time.Minute * 2):
+		chainlog.Error("forkDetect wait fork point timeout")
+		return
+	case forkHeight = <-chain.forkPointChan:
+	}
+
+	// no forks
+	if forkHeight >= localHeight {
+		chainlog.Debug("forkDetectNoForks")
+		return
+	}
+
+	activePeers := chain.getActivePeersByHeight(cmpPeer.Height)
+	chainlog.Debug("forkDetect", "forkHeight", forkHeight, "peerCount", len(activePeers))
+	if len(activePeers) <= 0 {
+		return
+	}
+
+	readyDownload := make(chan struct{})
+
+	go func() {
+		for chain.downLoadTask.InProgress() {
+			time.Sleep(time.Second * 5)
+		}
+		readyDownload <- struct{}{}
+	}()
+
+	select {
+	case <-time.After(time.Minute * 5):
+		chainlog.Error("forkDetect wait download task timeout")
+		chain.downLoadTask.Cancel()
+	case <-readyDownload:
+	}
+	if chain.syncTask.InProgress() {
+		chain.syncTask.Cancel()
+	}
+
+	if chain.GetBlockHeight() > localHeight {
+		chainlog.Info("forkDetectBlkHeightIncreased", "prev", localHeight, "curr", chain.GetBlockHeight())
+		return
+	}
+
+	// 分叉点在最终化记录之前, 需要重置最终化引擎
+	finalized, _ := chain.finalizer.getLastFinalized()
+	if forkHeight < finalized {
+		chainlog.Debug("forkChainDetection reset finalize engine", "fork", forkHeight, "finalized", finalized)
+		forkHash, err := chain.blockStore.GetBlockHashByHeight(forkHeight)
+		if err != nil {
+			chainlog.Error("forkChainDetection", "height", forkHeight, "GetBlockHashByHeight err", err)
+			return
+		}
+		_ = chain.finalizer.reset(forkHeight, forkHash)
+	}
+
+	// 检测到存在分叉后, 以最近高度作为结束高度
+	endHeight := cmpPeer.Height - BackBlockNum + 1
+	chainlog.Info("forkDetectDownBlk", "localHeight", localHeight, "endHeight", endHeight, "peers", len(activePeers))
+	go chain.ProcDownLoadBlocks(forkHeight, endHeight, activePeers)
+
+}
+
+// CheckHeightNoIncrease 在规定时间本链的高度没有增长，但peerlist中最新高度远远高于本节点高度，
+// 可能当前链是在分支链上,需从指定最长链的peer向后请求指定数量的blockheader
+// 请求bestchain.Height -BackBlockNum -- bestchain.Height的header
+// 需要考虑收不到分叉之后的第一个广播block，这样就会导致后面的广播block都在孤儿节点中了。
 func (chain *BlockChain) CheckHeightNoIncrease() {
 	defer chain.tickerwg.Done()
 
 	//获取当前主链的最新高度
-	tipheight := chain.bestChain.Height()
-	laststorheight := chain.blockStore.Height()
-
-	if tipheight != laststorheight {
-		synlog.Error("CheckHeightNoIncrease", "tipheight", tipheight, "laststorheight", laststorheight)
-		return
-	}
-	//获取上个检测周期时的检测高度
-	checkheight := chain.GetsynBlkHeight()
+	localHeight := chain.GetBlockHeight()
 
 	//bestchain的tip高度在变化，更新最新的检测高度即可，高度可能在增长或者回退
-	if tipheight != checkheight {
-		chain.UpdatesynBlkHeight(tipheight)
+	if localHeight != chain.GetsynBlkHeight() {
+		chain.UpdatesynBlkHeight(localHeight)
 		return
 	}
-	//一个检测周期发现本节点bestchain的tip高度没有变化。
-	//远远落后于高度的peer节点并且最高peer节点不是最优链，本节点可能在侧链上，
-	//需要从最新的peer上向后取BackBlockNum个headers
-	maxpeer := chain.GetMaxPeerInfo()
-	if maxpeer == nil {
-		synlog.Error("CheckHeightNoIncrease GetMaxPeerInfo is nil")
-		return
-	}
-	peermaxheight := maxpeer.Height
-	pid := maxpeer.Name
-	var err error
-	if peermaxheight > tipheight && (peermaxheight-tipheight) > BackwardBlockNum && !chain.isBestChainPeer(pid) {
-		//从指定peer向后请求BackBlockNum个blockheaders
-		synlog.Debug("CheckHeightNoIncrease", "tipheight", tipheight, "pid", pid)
-		if tipheight > BackBlockNum {
-			err = chain.FetchBlockHeaders(tipheight-BackBlockNum, tipheight, pid)
-		} else {
-			err = chain.FetchBlockHeaders(0, tipheight, pid)
-		}
-		if err != nil {
-			synlog.Error("CheckHeightNoIncrease FetchBlockHeaders", "err", err)
-		}
+
+	mode := chain.GetDownloadSyncStatus()
+	chainlog.Debug("CheckHeightNoIncrease", "localHeight", localHeight, "downMode", mode)
+	// 常规同步模式下, 区块高度不变化, 尝试分叉检测
+	if mode == normalDownLoadMode {
+		chain.UpdateDownloadSyncStatus(forkChainDetectMode)
+		chain.forkChainDetection(mode)
 	}
 }
 
-//FetchBlockHeaders 从指定pid获取start到end之间的headers
+// FetchBlockHeaders 从指定pid获取start到end之间的headers
 func (chain *BlockChain) FetchBlockHeaders(start int64, end int64, pid string) (err error) {
+	if start < 0 {
+		start = 0
+	}
 	if chain.client == nil {
 		synlog.Error("FetchBlockHeaders chain client not bind message queue.")
 		return types.ErrClientNotBindQueue
@@ -731,7 +819,7 @@ func (chain *BlockChain) FetchBlockHeaders(start int64, end int64, pid string) (
 	return resp.Err()
 }
 
-//ProcBlockHeader 一个block header消息的处理，分tiphash的校验，故障peer的故障block是否恢复的校验
+// ProcBlockHeader 一个block header消息的处理，分tiphash的校验，故障peer的故障block是否恢复的校验
 func (chain *BlockChain) ProcBlockHeader(headers *types.Headers, peerid string) error {
 
 	//判断是否是用于检测故障peer而请求的block header
@@ -764,11 +852,7 @@ func (chain *BlockChain) ProcBlockHeader(headers *types.Headers, peerid string) 
 	if !bytes.Equal(headers.Items[0].Hash, header.Hash) {
 		synlog.Info("ProcBlockHeader hash no equal", "height", height, "self hash", common.ToHex(header.Hash), "peer hash", common.ToHex(headers.Items[0].Hash))
 
-		if height > BackBlockNum {
-			err = chain.FetchBlockHeaders(height-BackBlockNum, height, peerid)
-		} else if height != 0 {
-			err = chain.FetchBlockHeaders(0, height, peerid)
-		}
+		err = chain.FetchBlockHeaders(height-BackBlockNum, height, peerid)
 		if err != nil {
 			synlog.Info("ProcBlockHeader FetchBlockHeaders", "err", err)
 		}
@@ -776,7 +860,7 @@ func (chain *BlockChain) ProcBlockHeader(headers *types.Headers, peerid string) 
 	return nil
 }
 
-//ProcBlockHeaders 多个headers消息的处理，主要用于寻找分叉节点
+// ProcBlockHeaders 多个headers消息的处理，主要用于寻找分叉节点
 func (chain *BlockChain) ProcBlockHeaders(headers *types.Headers, pid string) error {
 	var ForkHeight int64 = -1
 	var forkhash []byte
@@ -806,17 +890,23 @@ func (chain *BlockChain) ProcBlockHeaders(headers *types.Headers, pid string) er
 		}
 		//继续向后取指定数量的headers
 		height := headers.Items[0].Height
-		if height > BackBlockNum {
-			err = chain.FetchBlockHeaders(height-BackBlockNum, height, pid)
-		} else {
-			err = chain.FetchBlockHeaders(0, height, pid)
-		}
+		err = chain.FetchBlockHeaders(height-BackBlockNum, height, pid)
 		if err != nil {
 			synlog.Info("ProcBlockHeaders FetchBlockHeaders", "err", err)
 		}
 		return types.ErrContinueBack
 	}
 	synlog.Info("ProcBlockHeaders find fork point", "height", ForkHeight, "hash", common.ToHex(forkhash))
+
+	if chain.GetDownloadSyncStatus() == forkChainDetectMode {
+		synlog.Debug("ProcBlockHeaders forkDetect", "forkHeight", ForkHeight)
+		select {
+		case chain.forkPointChan <- ForkHeight:
+		default:
+			synlog.Error("ProcBlockHeaders forkDetect channel block")
+		}
+		return nil
+	}
 
 	//获取此pid对应的peer信息，
 	peerinfo := chain.GetPeerInfo(pid)
@@ -845,12 +935,12 @@ func (chain *BlockChain) ProcBlockHeaders(headers *types.Headers, pid string) er
 		if tipheight < peermaxheight {
 			endHeight = tipheight + 1
 		}
-		go chain.ProcDownLoadBlocks(ForkHeight, endHeight, false, []string{pid})
+		go chain.ProcDownLoadBlocks(ForkHeight, endHeight, []string{pid})
 	}
 	return nil
 }
 
-//ProcAddBlockHeadersMsg 处理从peer获取的headers消息
+// ProcAddBlockHeadersMsg 处理从peer获取的headers消息
 func (chain *BlockChain) ProcAddBlockHeadersMsg(headers *types.Headers, pid string) error {
 	if headers == nil {
 		return types.ErrInvalidParam
@@ -864,10 +954,10 @@ func (chain *BlockChain) ProcAddBlockHeadersMsg(headers *types.Headers, pid stri
 
 }
 
-//CheckTipBlockHash 在规定时间本链的高度没有增长，但peerlist中最新高度远远高于本节点高度，
-//可能当前链是在分支链上,需从指定最长链的peer向后请求指定数量的blockheader
-//请求bestchain.Height -BackBlockNum -- bestchain.Height的header
-//需要考虑收不到分叉之后的第一个广播block，这样就会导致后面的广播block都在孤儿节点中了。
+// CheckTipBlockHash 在规定时间本链的高度没有增长，但peerlist中最新高度远远高于本节点高度，
+// 可能当前链是在分支链上,需从指定最长链的peer向后请求指定数量的blockheader
+// 请求bestchain.Height -BackBlockNum -- bestchain.Height的header
+// 需要考虑收不到分叉之后的第一个广播block，这样就会导致后面的广播block都在孤儿节点中了。
 func (chain *BlockChain) CheckTipBlockHash() {
 	synlog.Debug("CheckTipBlockHash")
 	defer chain.tickerwg.Done()
@@ -899,13 +989,8 @@ func (chain *BlockChain) CheckTipBlockHash() {
 	} else if peermaxheight == tipheight {
 		// 直接tip block hash比较,如果不相等需要从peer向后去指定的headers，尝试寻找分叉点
 		if !bytes.Equal(tiphash, peerhash) {
-			if tipheight > BackBlockNum {
-				synlog.Debug("CheckTipBlockHash ==", "peermaxheight", peermaxheight, "tipheight", tipheight)
-				Err = chain.FetchBlockHeaders(tipheight-BackBlockNum, tipheight, pid)
-			} else {
-				synlog.Debug("CheckTipBlockHash !=", "peermaxheight", peermaxheight, "tipheight", tipheight)
-				Err = chain.FetchBlockHeaders(1, tipheight, pid)
-			}
+			synlog.Debug("CheckTipBlockHash ==", "peermaxheight", peermaxheight, "tipheight", tipheight)
+			Err = chain.FetchBlockHeaders(tipheight-BackBlockNum, tipheight, pid)
 		}
 	} else {
 
@@ -914,13 +999,8 @@ func (chain *BlockChain) CheckTipBlockHash() {
 			return
 		}
 		if !bytes.Equal(header.Hash, peerhash) {
-			if peermaxheight > BackBlockNum {
-				synlog.Debug("CheckTipBlockHash<!=", "peermaxheight", peermaxheight, "tipheight", tipheight)
-				Err = chain.FetchBlockHeaders(peermaxheight-BackBlockNum, peermaxheight, pid)
-			} else {
-				synlog.Debug("CheckTipBlockHash<!=", "peermaxheight", peermaxheight, "tipheight", tipheight)
-				Err = chain.FetchBlockHeaders(1, peermaxheight, pid)
-			}
+			synlog.Debug("CheckTipBlockHash<!=", "peermaxheight", peermaxheight, "tipheight", tipheight)
+			Err = chain.FetchBlockHeaders(peermaxheight-BackBlockNum, peermaxheight, pid)
 		}
 	}
 	if Err != nil {
@@ -928,7 +1008,7 @@ func (chain *BlockChain) CheckTipBlockHash() {
 	}
 }
 
-//IsCaughtUp 本节点是否已经追赶上主链高度，追赶上之后通知本节点的共识模块开始挖矿
+// IsCaughtUp 本节点是否已经追赶上主链高度，追赶上之后通知本节点的共识模块开始挖矿
 func (chain *BlockChain) IsCaughtUp() bool {
 
 	height := chain.GetBlockHeight()
@@ -960,21 +1040,21 @@ func (chain *BlockChain) IsCaughtUp() bool {
 	return isCaughtUp
 }
 
-//GetNtpClockSyncStatus 获取ntp时间是否同步状态
+// GetNtpClockSyncStatus 获取ntp时间是否同步状态
 func (chain *BlockChain) GetNtpClockSyncStatus() bool {
 	chain.ntpClockSynclock.Lock()
 	defer chain.ntpClockSynclock.Unlock()
 	return chain.isNtpClockSync
 }
 
-//UpdateNtpClockSyncStatus 定时更新ntp时间同步状态
+// UpdateNtpClockSyncStatus 定时更新ntp时间同步状态
 func (chain *BlockChain) UpdateNtpClockSyncStatus(Sync bool) {
 	chain.ntpClockSynclock.Lock()
 	defer chain.ntpClockSynclock.Unlock()
 	chain.isNtpClockSync = Sync
 }
 
-//CheckBestChain 定时确保本节点在最优链上,定时向peer请求指定高度的header
+// CheckBestChain 定时确保本节点在最优链上,定时向peer请求指定高度的header
 func (chain *BlockChain) CheckBestChain(isFirst bool) {
 	if !isFirst {
 		defer chain.tickerwg.Done()
@@ -1023,14 +1103,14 @@ func (chain *BlockChain) CheckBestChain(isFirst bool) {
 	}
 }
 
-//GetBestChainPeer 获取最优节点
+// GetBestChainPeer 获取最优节点
 func (chain *BlockChain) GetBestChainPeer(pid string) *BestPeerInfo {
 	chain.bestpeerlock.Lock()
 	defer chain.bestpeerlock.Unlock()
 	return chain.bestChainPeerList[pid]
 }
 
-//isBestChainPeer 指定peer是不是最优链
+// isBestChainPeer 指定peer是不是最优链
 func (chain *BlockChain) isBestChainPeer(pid string) bool {
 	chain.bestpeerlock.Lock()
 	defer chain.bestpeerlock.Unlock()
@@ -1041,7 +1121,7 @@ func (chain *BlockChain) isBestChainPeer(pid string) bool {
 	return false
 }
 
-//GetBestChainPids 定时确保本节点在最优链上,定时向peer请求指定高度的header
+// GetBestChainPids 定时确保本节点在最优链上,定时向peer请求指定高度的header
 func (chain *BlockChain) GetBestChainPids() []string {
 	var PeerPids []string
 	chain.bestpeerlock.Lock()
@@ -1065,7 +1145,7 @@ func (chain *BlockChain) GetBestChainPids() []string {
 	return PeerPids
 }
 
-//CheckBestChainProc 检查最优链
+// CheckBestChainProc 检查最优链
 func (chain *BlockChain) CheckBestChainProc(headers *types.Headers, pid string) {
 
 	//获取本节点指定高度的blockhash
@@ -1147,7 +1227,7 @@ func (chain *BlockChain) ChunkRecordSync() {
 	}
 }
 
-//FetchChunkRecords 从指定pid获取start到end之间的ChunkRecord,只需要获取存储归档索引 blockHeight--->chunkhash
+// FetchChunkRecords 从指定pid获取start到end之间的ChunkRecord,只需要获取存储归档索引 blockHeight--->chunkhash
 func (chain *BlockChain) FetchChunkRecords(start int64, end int64, pid []string) (err error) {
 	if chain.client == nil {
 		synlog.Error("FetchChunkRecords chain client not bind message queue.")
@@ -1189,90 +1269,93 @@ func (chain *BlockChain) FetchChunkRecords(start int64, end int64, pid []string)
 	return err
 }
 
-/*
-FetchChunkBlock 函数功能：
-通过向P2P模块送 EventGetChunkBlock(types.RequestGetBlock)，向其他节点主动请求区块，
-P2P区块收到这个消息后，会向blockchain 模块回复， EventReply。
-其他节点如果有这个范围的区块，P2P模块收到其他节点发来的数据，
-会发送送EventAddBlocks(types.Blocks) 给 blockchain 模块，
-blockchain 模块回复 EventReply
-*/
-func (chain *BlockChain) FetchChunkBlock(startHeight, endHeight int64, pid []string, isDownLoad bool) (err error) {
-	if chain.client == nil {
-		synlog.Error("FetchChunkBlock chain client not bind message queue.")
-		return types.ErrClientNotBindQueue
-	}
+// FetchChunkBlockRoutine requests 4 chunks in same time
+func (chain *BlockChain) FetchChunkBlockRoutine() {
+	atomic.StoreInt32(&chain.chunkDownloading, 1)
+	defer atomic.StoreInt32(&chain.chunkDownloading, 0)
 
-	synlog.Debug("FetchChunkBlock input", "StartHeight", startHeight, "EndHeight", endHeight)
+	chunkStart := chain.GetBlockHeight() + 1
+	synlog.Info("FetchChunkBlockRoutine", "chunkStart", chunkStart)
+	// 启动4个goroutine下载chunk，该参数为实验参数，少于4个goroutine时下载速度跟不上执行速度
+	concurrency := make(chan struct{}, 4)
+	for {
+		select {
+		case <-chain.quit:
+			return
+		default:
+			// chunk下载速度太快，区块执行速度跟不上
+			// 避免临时区块占用太多空间，执行落后100w高度时先sleep一下
+			if chunkStart > chain.GetBlockHeight()+1e6 {
+				time.Sleep(time.Minute)
+				continue
+			}
 
-	blockcount := endHeight - startHeight
-	if blockcount < 0 {
-		return types.ErrStartBigThanEnd
-	}
-	chunkNum, _, end := chain.CalcChunkInfo(startHeight)
+			// 节点生成chunk的高度滞后于当前高度
+			_, safetyStart, safetyEnd := chain.CalcSafetyChunkInfo(chain.GetPeerMaxBlkHeight())
+			if chunkStart > safetyEnd {
+				if chain.GetBlockHeight() > safetyStart {
+					return
+				}
+				// 执行速度跟不上下载速度，此时不能直接退出，可能执行一段时间后又有新的chunk需要下载
+				time.Sleep(time.Second * 5)
+				continue
+			}
+			chunkNum, _, chunkEnd := chain.CalcChunkInfo(chunkStart)
+			chunkHash, err := chain.blockStore.getRecvChunkHash(chunkNum)
+			if err != nil {
+				time.Sleep(time.Second * 5)
+				continue
+			}
 
-	var chunkhash []byte
-	for i := 0; i < waitTimeDownLoad; i++ {
-		chunkhash, err = chain.blockStore.getRecvChunkHash(chunkNum)
-		if err != nil && isDownLoad { // downLoac模式下会进行多次尝试
-			time.Sleep(time.Second)
-			continue
+			// 由于多个chunk同时下载，可能存在前一个chunk没下载到但后续的chunk已经下载好了的情况，若重启节点又会从当前高度依次下载
+			// 因此需要判断一下数据库中是否已经存在下载好了的chunk，避免重复下载
+			_, err1 := chain.blockStore.db.Get(calcHeightToTempBlockKey(chunkStart))
+			_, err2 := chain.blockStore.db.Get(calcHeightToTempBlockKey(chunkEnd))
+			if err1 == nil && err2 == nil {
+				synlog.Info("FetchChunkBlockRoutine temp block exist", "chunk", chunkNum, "chunkStart", chunkStart, "chunkEnd", chunkEnd)
+				chunkStart = chunkEnd + 1
+				continue
+			}
+			concurrency <- struct{}{}
+			go chain.mustFetchChunk(concurrency, &types.ChunkInfoMsg{Start: chunkStart, End: chunkEnd, ChunkHash: chunkHash})
+			chunkStart = chunkEnd + 1
 		}
-		break
 	}
+}
+
+func (chain *BlockChain) mustFetchChunk(ch <-chan struct{}, info *types.ChunkInfoMsg) {
+	defer func() {
+		<-ch
+	}()
+	var retryCount int
+	start := time.Now()
+	for {
+		select {
+		case <-chain.quit:
+			return
+		default:
+			retryCount++
+			synlog.Info("fetchChunk", "Start", info.Start, "End", info.End, "chunkhash", common.ToHex(info.ChunkHash), "retryCount", retryCount)
+			if err := chain.fetchChunk(info); err == nil {
+				synlog.Info("fetchChunk finished", "Start", info.Start, "End", info.End, "chunkhash", common.ToHex(info.ChunkHash), "retryCount", retryCount, "time cost", time.Since(start))
+				return
+			}
+		}
+	}
+}
+
+func (chain *BlockChain) fetchChunk(info *types.ChunkInfoMsg) error {
+	msg := chain.client.NewMessage("p2p", types.EventGetChunkBlock, info)
+	err := chain.client.Send(msg, true)
 	if err != nil {
-		return ErrNoChunkInfoToDownLoad
-	}
-
-	// 以chunk为单位同步block
-	var requestblock types.ChunkInfoMsg
-	requestblock.ChunkHash = chunkhash
-	requestblock.Start = startHeight
-	requestblock.End = endHeight
-	if endHeight > end {
-		requestblock.End = end
-	}
-
-	var cb func()
-	var timeoutcb func(height int64)
-	if isDownLoad {
-		//还有区块需要请求，挂接钩子回调函数
-		if requestblock.End < chain.downLoadInfo.EndHeight {
-			cb = func() {
-				chain.ReqDownLoadChunkBlocks()
-			}
-			timeoutcb = func(height int64) {
-				chain.DownLoadChunkTimeOutProc(height)
-			}
-			chain.UpdateDownLoadStartHeight(requestblock.End + 1)
-		} else { // 所有DownLoad block已请求结束，恢复DownLoadInfo为默认值
-			chain.DefaultDownLoadInfo()
-		}
-		// chunk下载只是每次只下载一个chunk
-		// TODO 后续再做并发请求下载
-		err = chain.downLoadTask.Start(requestblock.Start, requestblock.End, cb, timeoutcb)
-		if err != nil {
-			return err
-		}
-	} else {
-		if chain.GetPeerMaxBlkHeight()-requestblock.End > BackBlockNum {
-			cb = func() {
-				chain.SynBlocksFromPeers()
-			}
-		}
-		// chunk下载只是每次只下载一个chunk
-		// TODO 后续再做并发请求下载
-		err = chain.syncTask.Start(requestblock.Start, requestblock.End, cb, timeoutcb)
-		if err != nil {
-			return err
-		}
-	}
-	synlog.Info("FetchChunkBlock", "chunkNum", chunkNum, "Start", requestblock.Start, "End", requestblock.End, "isDownLoad", isDownLoad, "chunkhash", common.ToHex(chunkhash))
-	msg := chain.client.NewMessage("p2p", types.EventGetChunkBlock, &requestblock)
-	err = chain.client.Send(msg, false)
-	if err != nil {
-		synlog.Error("FetchChunkBlock", "client.Send err:", err)
 		return err
 	}
-	return err
+	msgReply, err := chain.client.Wait(msg)
+	if err != nil {
+		return err
+	}
+	if reply, ok := msgReply.GetData().(*types.Reply); ok && reply.IsOk {
+		return nil
+	}
+	return types.ErrNotFound
 }

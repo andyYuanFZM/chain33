@@ -107,7 +107,7 @@ func (privKey PrivKeyECDSA) Bytes() []byte {
 }
 
 // Sign create signature
-func (privKey PrivKeyECDSA) Sign(msg []byte, opts ...interface{}) crypto.Signature {
+func (privKey PrivKeyECDSA) Sign(msg []byte) crypto.Signature {
 	priv, pub := privKeyFromBytes(elliptic.P256(), privKey[:])
 	r, s, err := ecdsa.Sign(rand.Reader, priv, crypto.Sha256(msg))
 	if err != nil {
@@ -120,7 +120,7 @@ func (privKey PrivKeyECDSA) Sign(msg []byte, opts ...interface{}) crypto.Signatu
 }
 
 // PubKey convert to public key
-func (privKey PrivKeyECDSA) PubKey(opts ...interface{}) crypto.PubKey {
+func (privKey PrivKeyECDSA) PubKey() crypto.PubKey {
 	_, pub := privKeyFromBytes(elliptic.P256(), privKey[:])
 	var pubECDSA PubKeyECDSA
 	copy(pubECDSA[:], SerializePublicKeyCompressed(pub))
@@ -138,7 +138,7 @@ func (privKey PrivKeyECDSA) Equals(other crypto.PrivKey) bool {
 
 // String convert to string
 func (privKey PrivKeyECDSA) String() string {
-	return fmt.Sprintf("PrivKeyECDSA{*****}")
+	return "PrivKeyECDSA{*****}"
 }
 
 // PubKeyECDSA PubKey
@@ -253,7 +253,7 @@ const Name = "secp256r1"
 // ID id
 const ID = 257
 
-//New new
+// New new
 func New(sub []byte) {
 	var subcfg authority.SubConfig
 	if sub != nil {

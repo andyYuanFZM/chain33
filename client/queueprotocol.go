@@ -6,13 +6,14 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"time"
 
-	"github.com/33cn/chain33/common"
+	"github.com/33cn/chain33/rpc/grpcclient"
 
-	"github.com/33cn/chain33/common/crypto"
+	"github.com/33cn/chain33/common"
 
 	"github.com/33cn/chain33/common/log/log15"
 
@@ -63,6 +64,7 @@ func New(client queue.Client, option *QueueProtocolOption) (QueueProtocolAPI, er
 		q.option.SendTimeout = time.Duration(-1)
 		q.option.WaitTimeout = time.Duration(-1)
 	}
+
 	return q, nil
 }
 
@@ -113,8 +115,8 @@ func (q *QueueProtocol) setOption(option *QueueProtocolOption) {
 	}
 }
 
-// SendTx send transaction to mempool
-func (q *QueueProtocol) SendTx(param *types.Transaction) (*types.Reply, error) {
+// Send2Mempool send transaction to mempool
+func (q *QueueProtocol) Send2Mempool(param *types.Transaction) (*types.Reply, error) {
 	if param == nil {
 		err := types.ErrInvalidParam
 		log.Error("SendTx", "Error", err)
@@ -122,7 +124,6 @@ func (q *QueueProtocol) SendTx(param *types.Transaction) (*types.Reply, error) {
 	}
 	msg, err := q.send(mempoolKey, types.EventTx, param)
 	if err != nil {
-		log.Error("SendTx", "Error", err.Error())
 		return nil, err
 	}
 	reply, ok := msg.GetData().(*types.Reply)
@@ -141,6 +142,29 @@ func (q *QueueProtocol) SendTx(param *types.Transaction) (*types.Reply, error) {
 	return reply, err
 }
 
+func (q *QueueProtocol) send2MainChain(cfg *types.Chain33Config, tx *types.Transaction) (*types.Reply, error) {
+
+	mainGrpc := grpcclient.GetDefaultMainClient()
+	if mainGrpc == nil {
+		var err error
+		mainGrpc, err = grpcclient.NewMainChainClient(cfg, "")
+		if err != nil {
+			return nil, err
+		}
+	}
+	return mainGrpc.SendTransaction(context.TODO(), tx)
+}
+
+// SendTx send transaction to mempool with forward logic in parachain
+func (q *QueueProtocol) SendTx(tx *types.Transaction) (*types.Reply, error) {
+
+	cfg := q.GetConfig()
+	if types.IsForward2MainChainTx(cfg, tx) {
+		return q.send2MainChain(cfg, tx)
+	}
+	return q.Send2Mempool(tx)
+}
+
 // GetTxList get transactions from mempool
 func (q *QueueProtocol) GetTxList(param *types.TxHashList) (*types.ReplyTxList, error) {
 	if param == nil {
@@ -157,6 +181,44 @@ func (q *QueueProtocol) GetTxList(param *types.TxHashList) (*types.ReplyTxList, 
 		return reply, nil
 	}
 	return nil, types.ErrTypeAsset
+}
+
+// GetTxListByAddr get transactions by addr from mempool
+func (q *QueueProtocol) GetTxListByAddr(param *types.ReqAddrs) (*types.TransactionDetails, error) {
+	if param == nil {
+		err := types.ErrInvalidParam
+		log.Error("GetTxList", "Error", err)
+		return nil, err
+	}
+	msg, err := q.send(mempoolKey, types.EventGetAddrTxs, param)
+	if err != nil {
+		log.Error("GetTxList", "Error", err.Error())
+		return nil, err
+	}
+	if reply, ok := msg.GetData().(*types.TransactionDetails); ok {
+		return reply, nil
+	}
+	return nil, types.ErrTypeAsset
+}
+
+// RemoveTxsByHashList remove txs by tx  hash list
+func (q *QueueProtocol) RemoveTxsByHashList(hashList *types.TxHashList) error {
+	if hashList == nil {
+		err := types.ErrInvalidParam
+		log.Error("RemoveTxsByHashList", "Error", err)
+		return err
+	}
+	msg, err := q.send(mempoolKey, types.EventDelTxList, hashList)
+	if err != nil {
+		log.Error("RemoveTxsByHashList", "Error", err.Error())
+		return err
+	}
+	var ok bool
+	err, ok = msg.GetData().(error)
+	if !ok {
+		return err
+	}
+	return nil
 }
 
 // GetBlocks get block detail from blockchain
@@ -261,7 +323,7 @@ func (q *QueueProtocol) PeerInfo(req *types.P2PGetPeerReq) (*types.PeerList, err
 	return nil, types.ErrTypeAsset
 }
 
-//NetProtocols protocols list
+// NetProtocols protocols list
 func (q *QueueProtocol) NetProtocols(req *types.ReqNil) (*types.NetProtocolInfos, error) {
 	msg, err := q.send(p2pKey, types.EventNetProtocols, req)
 	if err != nil {
@@ -506,7 +568,7 @@ func (q *QueueProtocol) LocalSet(param *types.LocalDBSet) error {
 	return nil
 }
 
-//LocalNew new a localdb object
+// LocalNew new a localdb object
 func (q *QueueProtocol) LocalNew(readOnly bool) (*types.Int64, error) {
 	msg, err := q.send(blockchainKey, types.EventLocalNew, readOnly)
 	if err != nil {
@@ -519,7 +581,7 @@ func (q *QueueProtocol) LocalNew(readOnly bool) (*types.Int64, error) {
 	return nil, types.ErrTypeAsset
 }
 
-//LocalBegin begin a transaction
+// LocalBegin begin a transaction
 func (q *QueueProtocol) LocalBegin(param *types.Int64) error {
 	_, err := q.send(blockchainKey, types.EventLocalBegin, param)
 	if err != nil {
@@ -529,7 +591,7 @@ func (q *QueueProtocol) LocalBegin(param *types.Int64) error {
 	return nil
 }
 
-//LocalClose begin a transaction
+// LocalClose begin a transaction
 func (q *QueueProtocol) LocalClose(param *types.Int64) error {
 	_, err := q.send(blockchainKey, types.EventLocalClose, param)
 	if err != nil {
@@ -539,7 +601,7 @@ func (q *QueueProtocol) LocalClose(param *types.Int64) error {
 	return nil
 }
 
-//LocalCommit commit a transaction
+// LocalCommit commit a transaction
 func (q *QueueProtocol) LocalCommit(param *types.Int64) error {
 	if param == nil {
 		err := types.ErrInvalidParam
@@ -554,7 +616,7 @@ func (q *QueueProtocol) LocalCommit(param *types.Int64) error {
 	return nil
 }
 
-//LocalRollback rollback a transaction
+// LocalRollback rollback a transaction
 func (q *QueueProtocol) LocalRollback(param *types.Int64) error {
 	if param == nil {
 		err := types.ErrInvalidParam
@@ -755,7 +817,7 @@ func (q *QueueProtocol) StoreDel(param *types.StoreDel) (*types.ReplyHash, error
 	return nil, err
 }
 
-//StoreList query list from statedb
+// StoreList query list from statedb
 func (q *QueueProtocol) StoreList(param *types.StoreList) (*types.StoreListReply, error) {
 	if param == nil {
 		err := types.ErrInvalidParam
@@ -982,7 +1044,7 @@ func (q *QueueProtocol) GetMainSequenceByHash(param *types.ReqHash) (*types.Int6
 	return nil, types.ErrTypeAsset
 }
 
-//GetParaTxByTitle 通过seq以及title获取对应平行连的交易
+// GetParaTxByTitle 通过seq以及title获取对应平行连的交易
 func (q *QueueProtocol) GetParaTxByTitle(param *types.ReqParaTxByTitle) (*types.ParaTxDetails, error) {
 	if param == nil {
 		err := types.ErrInvalidParam
@@ -1001,7 +1063,7 @@ func (q *QueueProtocol) GetParaTxByTitle(param *types.ReqParaTxByTitle) (*types.
 	return nil, types.ErrTypeAsset
 }
 
-//LoadParaTxByTitle //获取拥有此title交易的区块高度
+// LoadParaTxByTitle //获取拥有此title交易的区块高度
 func (q *QueueProtocol) LoadParaTxByTitle(param *types.ReqHeightByTitle) (*types.ReplyHeightByTitle, error) {
 	if param == nil {
 		err := types.ErrInvalidParam
@@ -1020,7 +1082,7 @@ func (q *QueueProtocol) LoadParaTxByTitle(param *types.ReqHeightByTitle) (*types
 	return nil, types.ErrTypeAsset
 }
 
-//GetParaTxByHeight //通过区块高度列表+title获取平行链交易
+// GetParaTxByHeight //通过区块高度列表+title获取平行链交易
 func (q *QueueProtocol) GetParaTxByHeight(param *types.ReqParaTxByHeight) (*types.ParaTxDetails, error) {
 	if param == nil {
 		err := types.ErrInvalidParam
@@ -1039,7 +1101,7 @@ func (q *QueueProtocol) GetParaTxByHeight(param *types.ReqParaTxByHeight) (*type
 	return nil, types.ErrTypeAsset
 }
 
-//GetConfig 通过seq以及title获取对应平行连的交易
+// GetConfig 通过seq以及title获取对应平行连的交易
 func (q *QueueProtocol) GetConfig() *types.Chain33Config {
 	if q.client == nil {
 		panic("client is nil, can not get Chain33Config")
@@ -1049,16 +1111,6 @@ func (q *QueueProtocol) GetConfig() *types.Chain33Config {
 		panic("Chain33Config is nil")
 	}
 	return cfg
-}
-
-// GetCryptoList 获取加密算法列表
-func (q *QueueProtocol) GetCryptoList() *types.CryptoList {
-	names, ids := crypto.GetCryptoList()
-	list := &types.CryptoList{Cryptos: make([]*types.Crypto, len(names))}
-	for i, name := range names {
-		list.Cryptos[i] = &types.Crypto{Name: name, TypeID: ids[i]}
-	}
-	return list
 }
 
 // SendDelayTx send delay transaction to mempool
@@ -1095,4 +1147,108 @@ func (q *QueueProtocol) SendDelayTx(param *types.DelayTx, waitReply bool) (*type
 	}
 	reply.Msg = param.GetTx().Hash()
 	return reply, err
+}
+
+// AddBlacklist add peer to blacklist
+func (q *QueueProtocol) AddBlacklist(req *types.BlackPeer) (*types.Reply, error) {
+	msg, err := q.send(p2pKey, types.EventAddBlacklist, req)
+	if err != nil {
+		log.Error("AddBlacklist", "Error", err.Error())
+		return nil, err
+	}
+	if reply, ok := msg.GetData().(*types.Reply); ok {
+		return reply, nil
+	}
+
+	return nil, types.ErrInvalidParam
+}
+
+// DelBlacklist delete peer from blacklist
+func (q *QueueProtocol) DelBlacklist(req *types.BlackPeer) (*types.Reply, error) {
+	msg, err := q.send(p2pKey, types.EventDelBlacklist, req)
+	if err != nil {
+		log.Error("DelBlacklist", "Error", err.Error())
+		return nil, err
+	}
+	if reply, ok := msg.GetData().(*types.Reply); ok {
+		return reply, nil
+	}
+	return nil, types.ErrInvalidParam
+}
+
+// ShowBlacklist show all blacklist peers
+func (q *QueueProtocol) ShowBlacklist(req *types.ReqNil) (*types.Blacklist, error) {
+	msg, err := q.send(p2pKey, types.EventShowBlacklist, req)
+	if err != nil {
+		log.Error("DelBlacklist", "Error", err.Error())
+		return nil, err
+	}
+
+	if reply, ok := msg.GetData().(*types.Blacklist); ok {
+		return reply, nil
+	}
+
+	return nil, types.ErrInvalidParam
+
+}
+
+// DialPeer  dial the the specified peer
+func (q *QueueProtocol) DialPeer(req *types.SetPeer) (*types.Reply, error) {
+	msg, err := q.send(p2pKey, types.EventDialPeer, req)
+	if err != nil {
+		log.Error("DialPeer", "Error", err.Error())
+		return nil, err
+	}
+
+	if reply, ok := msg.GetData().(*types.Reply); ok {
+		return reply, nil
+	}
+	return nil, types.ErrInvalidParam
+
+}
+
+// ClosePeer close the specified peer
+func (q *QueueProtocol) ClosePeer(req *types.SetPeer) (*types.Reply, error) {
+	msg, err := q.send(p2pKey, types.EventClosePeer, req)
+	if err != nil {
+		log.Error("ClosePeer", "Error", err.Error())
+		return nil, err
+	}
+
+	if reply, ok := msg.GetData().(*types.Reply); ok {
+		return reply, nil
+	}
+	return nil, types.ErrInvalidParam
+
+}
+
+// GetHighestBlockNum return heightest block num.
+func (q *QueueProtocol) GetHighestBlockNum(param *types.ReqNil) (*types.ReplyBlockHeight, error) {
+	msg, err := q.send(blockchainKey, types.EventHighestBlock, param)
+	if err != nil {
+		log.Error("ClosePeer", "Error", err.Error())
+		return nil, err
+	}
+
+	if reply, ok := msg.GetData().(*types.ReplyBlockHeight); ok {
+		return reply, nil
+	}
+	return nil, types.ErrInvalidParam
+}
+
+// GetFinalizedBlock get finalized block choice
+func (q *QueueProtocol) GetFinalizedBlock() (*types.SnowChoice, error) {
+
+	cli := q.client
+	msg := cli.NewMessage("blockchain", types.EventSnowmanLastChoice, &types.ReqNil{})
+	err := cli.Send(msg, true)
+	if err != nil {
+		return nil, err
+	}
+
+	reply, err := cli.Wait(msg)
+	if err != nil {
+		return nil, err
+	}
+	return reply.GetData().(*types.SnowChoice), nil
 }

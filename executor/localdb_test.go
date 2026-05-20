@@ -13,7 +13,7 @@ import (
 func TestLocalDBGet(t *testing.T) {
 	mock33 := testnode.New("", nil)
 	defer mock33.Close()
-	db := executor.NewLocalDB(mock33.GetClient(), false)
+	db := executor.NewLocalDB(mock33.GetClient(), mock33.GetAPI(), false)
 	defer db.(*executor.LocalDB).Close()
 	testDBGet(t, db)
 }
@@ -21,7 +21,7 @@ func TestLocalDBGet(t *testing.T) {
 func TestLocalDBGetReadOnly(t *testing.T) {
 	mock33 := testnode.New("", nil)
 	defer mock33.Close()
-	db := executor.NewLocalDB(mock33.GetClient(), true)
+	db := executor.NewLocalDB(mock33.GetClient(), mock33.GetAPI(), true)
 	defer db.(*executor.LocalDB).Close()
 	testDBGet(t, db)
 }
@@ -29,14 +29,13 @@ func TestLocalDBGetReadOnly(t *testing.T) {
 func TestLocalDBEnable(t *testing.T) {
 	mock33 := testnode.New("", nil)
 	defer mock33.Close()
-	db := executor.NewLocalDB(mock33.GetClient(), false)
+	db := executor.NewLocalDB(mock33.GetClient(), mock33.GetAPI(), false)
 	ldb := db.(*executor.LocalDB)
 	defer ldb.Close()
 	_, err := ldb.Get([]byte("hello"))
 	assert.Equal(t, err, types.ErrNotFound)
 	ldb.DisableRead()
 	_, err = ldb.Get([]byte("hello"))
-
 	assert.Equal(t, err, types.ErrDisableRead)
 	_, err = ldb.List(nil, nil, 0, 0)
 	assert.Equal(t, err, types.ErrDisableRead)
@@ -51,13 +50,12 @@ func TestLocalDBEnable(t *testing.T) {
 	ldb.EnableWrite()
 	err = ldb.Set([]byte("hello"), nil)
 	assert.Equal(t, err, nil)
-
 }
 
 func BenchmarkLocalDBGet(b *testing.B) {
 	mock33 := testnode.New("", nil)
 	defer mock33.Close()
-	db := executor.NewLocalDB(mock33.GetClient(), false)
+	db := executor.NewLocalDB(mock33.GetClient(), mock33.GetAPI(), false)
 	defer db.(*executor.LocalDB).Close()
 
 	err := db.Set([]byte("k1"), []byte("v1"))
@@ -73,7 +71,7 @@ func BenchmarkLocalDBGet(b *testing.B) {
 func TestLocalDBTxGet(t *testing.T) {
 	mock33 := testnode.New("", nil)
 	defer mock33.Close()
-	db := executor.NewLocalDB(mock33.GetClient(), false)
+	db := executor.NewLocalDB(mock33.GetClient(), mock33.GetAPI(), false)
 	testTxGet(t, db)
 }
 
@@ -126,10 +124,70 @@ func testTxGet(t *testing.T, db dbm.KV) {
 	assert.Equal(t, v, []byte("v11"))
 }
 
+func TestLocalDBDel(t *testing.T) {
+	mock33 := testnode.New("", nil)
+	defer mock33.Close()
+	db := executor.NewLocalDB(mock33.GetClient(), mock33.GetAPI(), false)
+	//设置key
+	db.Begin()
+	err := db.Set([]byte("k1"), []byte("v1"))
+	assert.Nil(t, err)
+	db.Commit()
+
+	//modify key
+	db.Begin()
+	err = db.Set([]byte("k1"), []byte("v11"))
+	assert.Nil(t, err)
+	err = db.Set([]byte("k2"), []byte("v2"))
+	assert.Nil(t, err)
+
+	//读取列表
+	values, err := db.List([]byte("k"), nil, 0, 0)
+	assert.Nil(t, err)
+	assert.Equal(t, len(values), 2)
+	assert.Equal(t, string(values[0]), "v2")
+	assert.Equal(t, string(values[1]), "v11")
+	db.Commit()
+
+	//test key
+	db.Begin()
+	v, err := db.Get([]byte("k1"))
+	assert.Nil(t, err)
+	assert.Equal(t, v, []byte("v11"))
+	db.Commit()
+
+	//删除key
+	db.Begin()
+	err = db.Set([]byte("k1"), nil)
+	assert.Nil(t, err)
+	//在transaction 内部读取
+	v, err = db.Get([]byte("k1"))
+	assert.Equal(t, err, types.ErrNotFound)
+	assert.Equal(t, v, []byte(nil))
+
+	values, err = db.List([]byte("k"), nil, 0, 0)
+	assert.Nil(t, err)
+	assert.Equal(t, len(values), 1)
+	assert.Equal(t, string(values[0]), "v2")
+	//测试列表
+	db.Commit()
+
+	//在transaction 外部读取key
+	db.Begin()
+	v, err = db.Get([]byte("k1"))
+	assert.Equal(t, err, types.ErrNotFound)
+	assert.Equal(t, v, []byte(nil))
+	values, err = db.List([]byte("k"), nil, 0, 0)
+	assert.Nil(t, err)
+	assert.Equal(t, len(values), 1)
+	assert.Equal(t, string(values[0]), "v2")
+	db.Commit()
+}
+
 func TestLocalDB(t *testing.T) {
 	mock33 := testnode.New("", nil)
 	defer mock33.Close()
-	db := executor.NewLocalDB(mock33.GetClient(), false)
+	db := executor.NewLocalDB(mock33.GetClient(), mock33.GetAPI(), false)
 	defer db.(*executor.LocalDB).Close()
 	err := db.Set([]byte("k1"), []byte("v1"))
 	assert.Nil(t, err)

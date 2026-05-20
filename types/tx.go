@@ -10,7 +10,12 @@ import (
 	"encoding/json"
 	"reflect"
 	"sort"
+	"sync"
 	"time"
+
+	etypes "github.com/ethereum/go-ethereum/core/types"
+
+	"github.com/golang/protobuf/proto"
 
 	lru "github.com/hashicorp/golang-lru"
 
@@ -35,7 +40,7 @@ func init() {
 	}
 }
 
-//TxCacheGet 某些交易的cache 加入缓存中，防止重复进行解析或者计算
+// TxCacheGet 某些交易的cache 加入缓存中，防止重复进行解析或者计算
 func TxCacheGet(tx *Transaction) (*TransactionCache, bool) {
 	txc, ok := txCache.Get(tx)
 	if !ok {
@@ -44,7 +49,7 @@ func TxCacheGet(tx *Transaction) (*TransactionCache, bool) {
 	return txc.(*TransactionCache), ok
 }
 
-//TxCacheSet 设置 cache
+// TxCacheSet 设置 cache
 func TxCacheSet(tx *Transaction, txc *TransactionCache) {
 	if txc == nil {
 		txCache.Remove(tx)
@@ -97,27 +102,27 @@ func CreateTxGroup(txs []*Transaction, feeRate int64) (*Transactions, error) {
 	return txgroup, nil
 }
 
-//Tx 这比用于检查的交易，包含了所有的交易。
-//主要是为了兼容原来的设计
+// Tx 这比用于检查的交易，包含了所有的交易。
+// 主要是为了兼容原来的设计
 func (txgroup *Transactions) Tx() *Transaction {
 	if len(txgroup.GetTxs()) < 2 {
 		return nil
 	}
 	headtx := txgroup.GetTxs()[0]
 	//不会影响原来的tx
-	copytx := *headtx
+	copytx := CloneTx(headtx)
 	data := Encode(txgroup)
 	//放到header中不影响交易的Hash
 	copytx.Header = data
-	return &copytx
+	return copytx
 }
 
-//GetTxGroup 获取交易组
+// GetTxGroup 获取交易组
 func (txgroup *Transactions) GetTxGroup() *Transactions {
 	return txgroup
 }
 
-//SignN 对交易组的第n笔交易签名
+// SignN 对交易组的第n笔交易签名
 func (txgroup *Transactions) SignN(n int, ty int32, priv crypto.PrivKey) error {
 	if n >= len(txgroup.GetTxs()) {
 		return ErrIndex
@@ -126,7 +131,7 @@ func (txgroup *Transactions) SignN(n int, ty int32, priv crypto.PrivKey) error {
 	return nil
 }
 
-//CheckSign 检测交易组的签名
+// CheckSign 检测交易组的签名
 func (txgroup *Transactions) CheckSign(blockHeight int64) bool {
 	txs := txgroup.Txs
 	for i := 0; i < len(txs); i++ {
@@ -137,7 +142,7 @@ func (txgroup *Transactions) CheckSign(blockHeight int64) bool {
 	return true
 }
 
-//RebuiltGroup 交易内容有变化时需要重新构建交易组
+// RebuiltGroup 交易内容有变化时需要重新构建交易组
 func (txgroup *Transactions) RebuiltGroup() {
 	header := txgroup.Txs[0].Hash()
 	for i := len(txgroup.Txs) - 1; i >= 0; i-- {
@@ -153,7 +158,7 @@ func (txgroup *Transactions) RebuiltGroup() {
 	}
 }
 
-//SetExpire 设置交易组中交易的过期时间
+// SetExpire 设置交易组中交易的过期时间
 func (txgroup *Transactions) SetExpire(cfg *Chain33Config, n int, expire time.Duration) {
 	if n >= len(txgroup.GetTxs()) {
 		return
@@ -161,7 +166,7 @@ func (txgroup *Transactions) SetExpire(cfg *Chain33Config, n int, expire time.Du
 	txgroup.GetTxs()[n].SetExpire(cfg, expire)
 }
 
-//IsExpire 交易是否过期
+// IsExpire 交易是否过期
 func (txgroup *Transactions) IsExpire(cfg *Chain33Config, height, blocktime int64) bool {
 	txs := txgroup.Txs
 	for i := 0; i < len(txs); i++ {
@@ -172,7 +177,7 @@ func (txgroup *Transactions) IsExpire(cfg *Chain33Config, height, blocktime int6
 	return false
 }
 
-//CheckWithFork 和fork 无关的有个检查函数
+// CheckWithFork 和fork 无关的有个检查函数
 func (txgroup *Transactions) CheckWithFork(cfg *Chain33Config, checkFork, paraFork bool, height, minfee, maxFee int64) error {
 	txs := txgroup.Txs
 	if len(txs) < 2 {
@@ -261,14 +266,14 @@ func (txgroup *Transactions) CheckWithFork(cfg *Chain33Config, checkFork, paraFo
 	return nil
 }
 
-//Check height == 0 的时候，不做检查
+// Check height == 0 的时候，不做检查
 func (txgroup *Transactions) Check(cfg *Chain33Config, height, minfee, maxFee int64) error {
 	paraFork := cfg.IsFork(height, "ForkTxGroupPara")
 	checkFork := cfg.IsFork(height, "ForkBlockCheck")
 	return txgroup.CheckWithFork(cfg, checkFork, paraFork, height, minfee, maxFee)
 }
 
-//TransactionCache 交易缓存结构
+// TransactionCache 交易缓存结构
 type TransactionCache struct {
 	*Transaction
 	txGroup *Transactions
@@ -282,12 +287,12 @@ type TransactionCache struct {
 	plerr   error
 }
 
-//NewTransactionCache new交易缓存
+// NewTransactionCache new交易缓存
 func NewTransactionCache(tx *Transaction) *TransactionCache {
 	return &TransactionCache{Transaction: tx}
 }
 
-//Hash 交易hash
+// Hash 交易hash
 func (tx *TransactionCache) Hash() []byte {
 	if tx.hash == nil {
 		tx.hash = tx.Transaction.Hash()
@@ -295,14 +300,14 @@ func (tx *TransactionCache) Hash() []byte {
 	return tx.hash
 }
 
-//SetPayloadValue 设置payload 的cache
+// SetPayloadValue 设置payload 的cache
 func (tx *TransactionCache) SetPayloadValue(plname string, payload reflect.Value, plerr error) {
 	tx.payload = payload
 	tx.plerr = plerr
 	tx.plname = plname
 }
 
-//GetPayloadValue 设置payload 的cache
+// GetPayloadValue 设置payload 的cache
 func (tx *TransactionCache) GetPayloadValue() (plname string, payload reflect.Value, plerr error) {
 	if tx.plerr != nil || tx.plname != "" {
 		return tx.plname, tx.payload, tx.plerr
@@ -317,7 +322,7 @@ func (tx *TransactionCache) GetPayloadValue() (plname string, payload reflect.Va
 	return
 }
 
-//Size 交易缓存的大小
+// Size 交易缓存的大小
 func (tx *TransactionCache) Size() int {
 	if tx.size == 0 {
 		tx.size = Size(tx.Tx())
@@ -325,12 +330,12 @@ func (tx *TransactionCache) Size() int {
 	return tx.size
 }
 
-//Tx 交易缓存中tx信息
+// Tx 交易缓存中tx信息
 func (tx *TransactionCache) Tx() *Transaction {
 	return tx.Transaction
 }
 
-//Check 交易缓存中交易组合费用的检测
+// Check 交易缓存中交易组合费用的检测
 func (tx *TransactionCache) Check(cfg *Chain33Config, height, minfee, maxFee int64) error {
 	if !tx.checked {
 		tx.checked = true
@@ -348,7 +353,7 @@ func (tx *TransactionCache) Check(cfg *Chain33Config, height, minfee, maxFee int
 	return tx.checkok
 }
 
-//GetTotalFee 获取交易真实费用
+// GetTotalFee 获取交易真实费用
 func (tx *TransactionCache) GetTotalFee(minFee int64) (int64, error) {
 	txgroup, err := tx.GetTxGroup()
 	if err != nil {
@@ -370,7 +375,7 @@ func (tx *TransactionCache) GetTotalFee(minFee int64) (int64, error) {
 	return totalfee, nil
 }
 
-//GetTxGroup 获取交易组
+// GetTxGroup 获取交易组
 func (tx *TransactionCache) GetTxGroup() (*Transactions, error) {
 	var err error
 	if tx.txGroup == nil {
@@ -382,7 +387,7 @@ func (tx *TransactionCache) GetTxGroup() (*Transactions, error) {
 	return tx.txGroup, nil
 }
 
-//CheckSign 检测签名
+// CheckSign 检测签名
 func (tx *TransactionCache) CheckSign(blockHeight int64) bool {
 	if tx.signok == 0 {
 		tx.signok = 2
@@ -404,7 +409,7 @@ func (tx *TransactionCache) CheckSign(blockHeight int64) bool {
 	return tx.signok == 1
 }
 
-//TxsToCache 缓存交易信息
+// TxsToCache 缓存交易信息
 func TxsToCache(txs []*Transaction) (caches []*TransactionCache) {
 	caches = make([]*TransactionCache, len(txs))
 	for i := 0; i < len(caches); i++ {
@@ -413,7 +418,7 @@ func TxsToCache(txs []*Transaction) (caches []*TransactionCache) {
 	return caches
 }
 
-//CacheToTxs 从缓存中获取交易信息
+// CacheToTxs 从缓存中获取交易信息
 func CacheToTxs(caches []*TransactionCache) (txs []*Transaction) {
 	txs = make([]*Transaction, len(caches))
 	for i := 0; i < len(caches); i++ {
@@ -422,20 +427,12 @@ func CacheToTxs(caches []*TransactionCache) (txs []*Transaction) {
 	return txs
 }
 
-//HashSign hash 不包含签名，用户通过修改签名无法重新发送交易
-func (tx *Transaction) HashSign() []byte {
-	copytx := *tx
-	copytx.Signature = nil
-	data := Encode(&copytx)
-	return common.Sha256(data)
-}
-
-//Tx 交易详情
+// Tx 交易详情
 func (tx *Transaction) Tx() *Transaction {
 	return tx
 }
 
-//GetTxGroup 交易组装成交易组格式
+// GetTxGroup 交易组装成交易组格式
 func (tx *Transaction) GetTxGroup() (*Transactions, error) {
 	if tx.GroupCount < 0 || tx.GroupCount == 1 || tx.GroupCount > 20 {
 		return nil, ErrTxGroupCount
@@ -454,12 +451,12 @@ func (tx *Transaction) GetTxGroup() (*Transactions, error) {
 	return nil, nil
 }
 
-//Size 交易大小
+// Size 交易大小
 func (tx *Transaction) Size() int {
 	return Size(tx)
 }
 
-//Sign 交易签名
+// Sign 交易签名
 func (tx *Transaction) Sign(ty int32, priv crypto.PrivKey) {
 	tx.Signature = nil
 	data := Encode(tx)
@@ -472,23 +469,24 @@ func (tx *Transaction) Sign(ty int32, priv crypto.PrivKey) {
 	}
 }
 
-//CheckSign tx 有些时候是一个交易组
+// CheckSign tx 有些时候是一个交易组
 func (tx *Transaction) CheckSign(blockHeight int64) bool {
 	return tx.checkSign(blockHeight)
 }
 
-//txgroup 的情况
+// txgroup 的情况
 func (tx *Transaction) checkSign(blockHeight int64) bool {
-	copytx := *tx
+	copytx := CloneTx(tx)
 	copytx.Signature = nil
-	data := Encode(&copytx)
+	data := Encode(copytx)
+	FreeTx(copytx)
 	if tx.GetSignature() == nil {
 		return false
 	}
 	return CheckSign(data, string(tx.Execer), tx.GetSignature(), blockHeight)
 }
 
-//Check 交易检测
+// Check 交易检测
 func (tx *Transaction) Check(cfg *Chain33Config, height, minfee, maxFee int64) error {
 	group, err := tx.GetTxGroup()
 	if err != nil {
@@ -523,7 +521,7 @@ func (tx *Transaction) check(cfg *Chain33Config, height, minfee, maxFee int64) e
 	return nil
 }
 
-//SetExpire 设置交易过期时间
+// SetExpire 设置交易过期时间
 func (tx *Transaction) SetExpire(cfg *Chain33Config, expire time.Duration) {
 	//Txheight处理
 	if cfg.IsEnable("TxHeight") && int64(expire) > TxHeightFlag {
@@ -542,7 +540,7 @@ func (tx *Transaction) SetExpire(cfg *Chain33Config, expire time.Duration) {
 	}
 }
 
-//GetRealFee 获取交易真实费用
+// GetRealFee 获取交易真实费用
 func (tx *Transaction) GetRealFee(minFee int64) (int64, error) {
 	txSize := Size(tx)
 	//如果签名为空，那么加上签名的空间
@@ -557,7 +555,7 @@ func (tx *Transaction) GetRealFee(minFee int64) (int64, error) {
 	return realFee, nil
 }
 
-//SetRealFee 设置交易真实费用
+// SetRealFee 设置交易真实费用
 func (tx *Transaction) SetRealFee(minFee int64) error {
 	if tx.Fee == 0 {
 		fee, err := tx.GetRealFee(minFee)
@@ -569,10 +567,10 @@ func (tx *Transaction) SetRealFee(minFee int64) error {
 	return nil
 }
 
-//ExpireBound 交易过期边界值
+// ExpireBound 交易过期边界值
 var ExpireBound int64 = 1000000000 // 交易过期分界线，小于expireBound比较height，大于expireBound比较blockTime
 
-//IsExpire 交易是否过期
+// IsExpire 交易是否过期
 func (tx *Transaction) IsExpire(cfg *Chain33Config, height, blocktime int64) bool {
 	group, _ := tx.GetTxGroup()
 	if group == nil {
@@ -581,21 +579,22 @@ func (tx *Transaction) IsExpire(cfg *Chain33Config, height, blocktime int64) boo
 	return group.IsExpire(cfg, height, blocktime)
 }
 
-//GetTxFee 获取交易的费用，区分单笔交易和交易组
+// GetTxFee 获取交易的费用，区分单笔交易和交易组
 func (tx *Transaction) GetTxFee() int64 {
 	group, _ := tx.GetTxGroup()
-	if group == nil {
+	if group == nil || len(group.GetTxs()) == 0 {
 		return tx.Fee
 	}
 	return group.Txs[0].Fee
 }
 
-//From 交易from地址
+// From 交易from地址
 func (tx *Transaction) From() string {
-	return address.PubKeyToAddr(tx.GetSignature().GetPubkey())
+	return address.PubKeyToAddr(ExtractAddressID(tx.GetSignature().GetTy()),
+		tx.GetSignature().GetPubkey())
 }
 
-//检查交易是否过期，过期返回true，未过期返回false
+// 检查交易是否过期，过期返回true，未过期返回false
 func (tx *Transaction) isExpire(cfg *Chain33Config, height, blocktime int64) bool {
 	valid := tx.Expire
 	// Expire为0，返回false
@@ -617,7 +616,7 @@ func (tx *Transaction) isExpire(cfg *Chain33Config, height, blocktime int64) boo
 	return valid <= blocktime
 }
 
-//GetTxHeight 获取交易高度
+// GetTxHeight 获取交易高度
 func GetTxHeight(cfg *Chain33Config, valid int64, height int64) int64 {
 	if cfg.IsPara() {
 		return -1
@@ -628,7 +627,7 @@ func GetTxHeight(cfg *Chain33Config, valid int64, height int64) int64 {
 	return -1
 }
 
-//JSON Transaction交易信息转成json结构体
+// JSON Transaction交易信息转成json结构体
 func (tx *Transaction) JSON() string {
 	type transaction struct {
 		Hash      string     `json:"hash,omitempty"`
@@ -668,7 +667,7 @@ func (tx *Transaction) JSON() string {
 	return string(data)
 }
 
-//Amount 解析tx的payload获取amount值
+// Amount 解析tx的payload获取amount值
 func (tx *Transaction) Amount() (int64, error) {
 	// TODO 原来有很多执行器 在这里没有代码， 用默认 0, nil 先
 	exec := LoadExecutorType(string(tx.Execer))
@@ -678,7 +677,7 @@ func (tx *Transaction) Amount() (int64, error) {
 	return exec.Amount(tx)
 }
 
-//Assets  获取交易中的资产
+// Assets  获取交易中的资产
 func (tx *Transaction) Assets() ([]*Asset, error) {
 	exec := LoadExecutorType(string(tx.Execer))
 	if exec == nil {
@@ -687,7 +686,7 @@ func (tx *Transaction) Assets() ([]*Asset, error) {
 	return exec.GetAssets(tx)
 }
 
-//GetRealToAddr 解析tx的payload获取real to值
+// GetRealToAddr 解析tx的payload获取real to值
 func (tx *Transaction) GetRealToAddr() string {
 	exec := LoadExecutorType(string(tx.Execer))
 	if exec == nil {
@@ -696,7 +695,7 @@ func (tx *Transaction) GetRealToAddr() string {
 	return exec.GetRealToAddr(tx)
 }
 
-//GetViewFromToAddr 解析tx的payload获取view from to 值
+// GetViewFromToAddr 解析tx的payload获取view from to 值
 func (tx *Transaction) GetViewFromToAddr() (string, string) {
 	exec := LoadExecutorType(string(tx.Execer))
 	if exec == nil {
@@ -705,7 +704,7 @@ func (tx *Transaction) GetViewFromToAddr() (string, string) {
 	return exec.GetViewFromToAddr(tx)
 }
 
-//ActionName 获取tx交易的Actionname
+// ActionName 获取tx交易的Actionname
 func (tx *Transaction) ActionName() string {
 	execName := string(tx.Execer)
 	exec := LoadExecutorType(execName)
@@ -720,7 +719,7 @@ func (tx *Transaction) ActionName() string {
 	return exec.ActionName(tx)
 }
 
-//IsWithdraw 判断交易是withdraw交易，需要做from和to地址的swap，方便上层客户理解
+// IsWithdraw 判断交易是withdraw交易，需要做from和to地址的swap，方便上层客户理解
 func (tx *Transaction) IsWithdraw(coinExec string) bool {
 	if bytes.Equal(tx.GetExecer(), []byte(coinExec)) || bytes.Equal(tx.GetExecer(), bToken) {
 		if tx.ActionName() == withdraw {
@@ -764,7 +763,7 @@ func ParseExpire(expire string) (int64, error) {
 	return 0, err
 }
 
-//CalcTxShortHash 取txhash的前指定字节，目前默认5
+// CalcTxShortHash 取txhash的前指定字节，目前默认5
 func CalcTxShortHash(hash []byte) string {
 	if len(hash) >= 5 {
 		return hex.EncodeToString(hash[0:5])
@@ -772,9 +771,9 @@ func CalcTxShortHash(hash []byte) string {
 	return ""
 }
 
-//TransactionSort 对主链以及平行链交易分类
-//构造一个map用于临时存储各个子链的交易, 按照title分类，主链交易的title设置成main
-//并对map按照title进行排序，不然每次遍历map顺序会不一致
+// TransactionSort 对主链以及平行链交易分类
+// 构造一个map用于临时存储各个子链的交易, 按照title分类，主链交易的title设置成main
+// 并对map按照title进行排序，不然每次遍历map顺序会不一致
 func TransactionSort(rawtxs []*Transaction) []*Transaction {
 	txMap := make(map[string]*Transactions)
 
@@ -806,33 +805,76 @@ func TransactionSort(rawtxs []*Transaction) []*Transaction {
 	return txs.GetTxs()
 }
 
-//Hash 交易的hash不包含header的值，引入tx group的概念后，做了修改
+var (
+	// 用于交易结构protobuf编码buffer
+	txProtoBufferPool = &sync.Pool{
+		New: func() interface{} {
+			return proto.NewBuffer(make([]byte, 0, 256))
+		},
+	}
+	// 交易结构内存池
+	txPool = &sync.Pool{
+		New: func() interface{} { return &Transaction{} },
+	}
+)
+
+// NewTx new tx object
+func NewTx() *Transaction {
+	return txPool.Get().(*Transaction)
+}
+
+// FreeTx free tx object
+func FreeTx(txs ...*Transaction) {
+	for _, tx := range txs {
+		resetTx(tx)
+		txPool.Put(tx)
+	}
+}
+
+// reset tx value
+// protobuf内部Reset方法含有unsafe不稳定操作, 可能导致交易哈希计算不稳定
+func resetTx(tx *Transaction) {
+	*tx = Transaction{}
+}
+
+// Hash 交易的hash不包含header的值，引入tx group的概念后，做了修改
 func (tx *Transaction) Hash() []byte {
-	copytx := cloneTx(tx)
+	copytx := CloneTx(tx)
 	copytx.Signature = nil
 	copytx.Header = nil
-	data := Encode(copytx)
-	return common.Sha256(data)
+	buffer := txProtoBufferPool.Get().(*proto.Buffer)
+	data := EncodeWithBuffer(copytx, buffer)
+	FreeTx(copytx)
+	hash := common.Sha256(data)
+	buffer.Reset()
+	txProtoBufferPool.Put(buffer)
+	return hash
 }
 
-//FullHash 交易的fullhash包含交易的签名信息
+// FullHash 交易的fullhash包含交易的签名信息
 func (tx *Transaction) FullHash() []byte {
 	copytx := tx.Clone()
-	data := Encode(copytx)
-	return common.Sha256(data)
+	buffer := txProtoBufferPool.Get().(*proto.Buffer)
+	data := EncodeWithBuffer(copytx, buffer)
+	FreeTx(copytx)
+	hash := common.Sha256(data)
+	buffer.Reset()
+	txProtoBufferPool.Put(buffer)
+	return hash
 }
 
-//TxGroup 交易组的接口，Transactions 和 Transaction 都符合这个接口
+// TxGroup 交易组的接口，Transactions 和 Transaction 都符合这个接口
 type TxGroup interface {
 	Tx() *Transaction
 	GetTxGroup() (*Transactions, error)
 	CheckSign(blockHeight int64) bool
 }
 
-//这里要避免用 tmp := *tx 这样就会读 可能被 proto 其他线程修改的 size 字段
-//proto buffer 字段发生更改之后，一定要修改这里，否则可能引起严重的bug
-func cloneTx(tx *Transaction) *Transaction {
-	copytx := &Transaction{}
+// CloneTx clone tx
+// 这里要避免用 tmp := *tx 这样就会读 可能被 proto 其他线程修改的 size 字段
+// proto buffer 字段发生更改之后，一定要修改这里，否则可能引起严重的bug
+func CloneTx(tx *Transaction) *Transaction {
+	copytx := NewTx()
 	copytx.Execer = tx.Execer
 	copytx.Payload = tx.Payload
 	copytx.Signature = tx.Signature
@@ -847,17 +889,35 @@ func cloneTx(tx *Transaction) *Transaction {
 	return copytx
 }
 
-//Clone copytx := proto.Clone(tx).(*Transaction) too slow
+// Clone copytx := proto.Clone(tx).(*Transaction) too slow
 func (tx *Transaction) Clone() *Transaction {
 	if tx == nil {
 		return nil
 	}
-	tmp := cloneTx(tx)
+	tmp := CloneTx(tx)
 	tmp.Signature = tx.Signature.Clone()
 	return tmp
 }
 
-//cloneTxs  拷贝 txs
+// GetEthTxHash 获取eth 兼容交易的交易哈希
+func (tx *Transaction) GetEthTxHash() []byte {
+	if !IsEthSignID(tx.GetSignature().GetTy()) {
+		return nil
+	}
+	var evmaction EVMContractAction4Chain33
+	err := Decode(tx.GetPayload(), &evmaction)
+	if err == nil {
+		var etx etypes.Transaction
+		etxBytes, err := common.FromHex(evmaction.GetNote())
+		if err == nil && etx.UnmarshalBinary(etxBytes) == nil {
+			return etx.Hash().Bytes()
+		}
+	}
+
+	return nil
+}
+
+// cloneTxs  拷贝 txs
 func cloneTxs(b []*Transaction) []*Transaction {
 	if b == nil {
 		return nil

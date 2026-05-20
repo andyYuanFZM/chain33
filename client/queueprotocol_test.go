@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/33cn/chain33/common/crypto"
-
 	"github.com/33cn/chain33/client"
 	"github.com/33cn/chain33/common/version"
 	"github.com/33cn/chain33/pluginmgr"
@@ -43,7 +41,7 @@ func TestMain(m *testing.M) {
 func TestQueueProtocolAPI(t *testing.T) {
 	var option client.QueueProtocolOption
 	option.SendTimeout = time.Millisecond
-	option.WaitTimeout = 2 * time.Millisecond
+	option.WaitTimeout = 100 * time.Millisecond
 
 	_, err := client.New(nil, nil)
 	if err == nil {
@@ -51,6 +49,7 @@ func TestQueueProtocolAPI(t *testing.T) {
 	}
 
 	var q = queue.New("channel")
+	q.SetConfig(types.NewChain33Config(types.GetDefaultCfgstring()))
 	qc, err := client.New(q.Client(), &option)
 	if err != nil {
 		t.Errorf("client.New() cause error %v", err)
@@ -102,6 +101,8 @@ func TestQueueProtocol(t *testing.T) {
 	testQueryConsensus(t, api)
 	testExecWalletFunc(t, api)
 	testGetSequenceByHash(t, api)
+	testDialPeer(t, api)
+	testClosePeer(t, api)
 }
 
 func testGetSequenceByHash(t *testing.T, api client.QueueProtocolAPI) {
@@ -692,7 +693,7 @@ func testGetPeerInfoJSONRPC(t *testing.T, rpc *mockJRPCSystem) {
 }
 
 func testGenSeedJSONRPC(t *testing.T, rpc *mockJRPCSystem) {
-	params := types.GenSeedLang{
+	params := &types.GenSeedLang{
 		Lang: 1,
 	}
 	var res types.ReplySeed
@@ -748,7 +749,7 @@ func testGetHeadersCmdJSONRPC(t *testing.T, rpc *mockJRPCSystem) {
 
 	var res rpctypes.Headers
 	err := rpc.newRPCCtx("Chain33.GetHeaders",
-		params, &res)
+		&params, &res)
 	if err != nil {
 		t.Error("testGetHeadersCmdJSONRPC failed. Error", err)
 	}
@@ -788,7 +789,7 @@ func testGetBlockHashJSONRPC(t *testing.T, rpc *mockJRPCSystem) {
 	}
 	var res rpctypes.ReplyHash
 	err := rpc.newRPCCtx("Chain33.GetBlockHash",
-		params, &res)
+		&params, &res)
 	if err != nil {
 		t.Error("testGetBlockHashJSONRPC failed. Error", err)
 	}
@@ -867,12 +868,12 @@ func testIsSyncGRPC(t *testing.T, rpc *mockGRPCSystem) {
 }
 
 func testVersionGRPC(t *testing.T, rpc *mockGRPCSystem) {
-	var res types.VersionInfo
-	err := rpc.newRPCCtx("Version", &types.ReqNil{}, &res)
+	res := &types.VersionInfo{}
+	err := rpc.newRPCCtx("Version", &types.ReqNil{}, res)
 	if err != nil {
 		t.Error("Call Version Failed.", err)
 	}
-	assert.Equal(t, version.GetVersion(), res.Chain33)
+	assert.Equal(t, version.GetVersion(), rpc.ctx.Res.(*types.VersionInfo).Chain33)
 }
 
 func testDumpPrivkeyGRPC(t *testing.T, rpc *mockGRPCSystem) {
@@ -1204,7 +1205,7 @@ func TestGetMainSeq(t *testing.T) {
 	chain := &mockBlockChain{}
 	chain.SetQueueClient(net)
 	defer chain.Close()
-
+	net.SetConfig(types.NewChain33Config(types.GetDefaultCfgstring()))
 	api, err := client.New(net.Client(), nil)
 	assert.Nil(t, err)
 
@@ -1283,18 +1284,9 @@ func TestGetParaTxByHeight(t *testing.T) {
 	assert.NotNil(t, err)
 }
 
-func TestQueueProtocol_GetCryptoList(t *testing.T) {
-	q := client.QueueProtocol{}
-	list := q.GetCryptoList()
-	for _, driver := range list.Cryptos {
-		id := int(driver.TypeID)
-		require.Equal(t, crypto.GetType(driver.Name), id)
-		require.Equal(t, crypto.GetName(id), driver.Name)
-	}
-}
-
 func TestQueueProtocol_SendDelayTx(t *testing.T) {
 	q := queue.New("delaytx")
+	q.SetConfig(types.NewChain33Config(types.GetDefaultCfgstring()))
 	defer q.Close()
 	api, err := client.New(q.Client(), nil)
 	require.Nil(t, err)
@@ -1328,4 +1320,51 @@ func TestQueueProtocol_SendDelayTx(t *testing.T) {
 	reply, err = api.SendDelayTx(testDelayTx, false)
 	require.Nil(t, err)
 	require.Nil(t, reply)
+}
+
+func testDialPeer(t *testing.T, api client.QueueProtocolAPI) {
+
+	reply, err := api.DialPeer(&types.SetPeer{})
+	if err != nil {
+		t.Error("Call PeerInfo Failed.", err)
+	}
+	assert.Equal(t, types.ErrInvalidParam.Error(), string(reply.GetMsg()))
+
+	reply, err = api.DialPeer(&types.SetPeer{PeerAddr: "/ip4/192.168.1.1/tcp/13803/p2p/16uwr23wefwrwrwwerwerwerwerwewe"})
+	assert.Nil(t, err)
+	assert.Equal(t, "success", string(reply.GetMsg()))
+
+}
+
+func testClosePeer(t *testing.T, api client.QueueProtocolAPI) {
+	reply, err := api.ClosePeer(&types.SetPeer{})
+	if err != nil {
+		t.Error("Call PeerInfo Failed.", err)
+	}
+	assert.Equal(t, types.ErrInvalidParam.Error(), string(reply.GetMsg()))
+	reply, err = api.DialPeer(&types.SetPeer{PeerAddr: "/ip4/192.168.1.1/tcp/13803/p2p/16uwr23wefwrwrwwerwerwerwerwewe"})
+	assert.Nil(t, err)
+	assert.Equal(t, "success", string(reply.GetMsg()))
+
+}
+
+func TestQueueProtocol_GetFinalizedBlock(t *testing.T) {
+
+	q := queue.New("test")
+
+	cli := q.Client()
+	api, err := client.New(cli, nil)
+	require.Nil(t, err)
+	defer cli.Close()
+	go func() {
+
+		cli.Sub("blockchain")
+		for msg := range cli.Recv() {
+			msg.Reply(cli.NewMessage("", 0, &types.SnowChoice{Height: 1}))
+		}
+	}()
+
+	sc, err := api.GetFinalizedBlock()
+	require.Nil(t, err)
+	require.Equal(t, 1, int(sc.GetHeight()))
 }

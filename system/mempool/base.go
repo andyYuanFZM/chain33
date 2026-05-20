@@ -5,6 +5,7 @@
 package mempool
 
 import (
+	"bytes"
 	"encoding/hex"
 	"sync"
 	"sync/atomic"
@@ -20,7 +21,7 @@ import (
 
 var mlog = log.New("module", "mempool.base")
 
-//Mempool mempool 基础类
+// Mempool mempool 基础类
 type Mempool struct {
 	proxyMtx          sync.RWMutex
 	in                chan *queue.Message
@@ -37,6 +38,7 @@ type Mempool struct {
 	removeBlockTicket *time.Ticker
 	cache             *txCache
 	delayTxListChan   chan []*types.Transaction
+	currHeight        int64
 }
 
 func (mem *Mempool) setAPI(api client.QueueProtocolAPI) {
@@ -51,14 +53,14 @@ func (mem *Mempool) getAPI() client.QueueProtocolAPI {
 	return mem.api
 }
 
-//GetSync 判断是否mempool 同步
+// GetSync 判断是否mempool 同步
 func (mem *Mempool) getSync() bool {
 	mem.proxyMtx.RLock()
 	defer mem.proxyMtx.RUnlock()
 	return mem.sync
 }
 
-//NewMempool 新建mempool 实例
+// NewMempool 新建mempool 实例
 func NewMempool(cfg *types.Mempool) *Mempool {
 	pool := &Mempool{}
 	if cfg.MaxTxNumPerAccount == 0 {
@@ -78,10 +80,11 @@ func NewMempool(cfg *types.Mempool) *Mempool {
 	pool.removeBlockTicket = time.NewTicker(time.Minute)
 	pool.cache = newCache(cfg.MaxTxNumPerAccount, cfg.MaxTxLast, cfg.PoolCacheSize)
 	pool.delayTxListChan = make(chan []*types.Transaction, 16)
+
 	return pool
 }
 
-//Close 关闭mempool
+// Close 关闭mempool
 func (mem *Mempool) Close() {
 	if mem.isClose() {
 		return
@@ -97,7 +100,7 @@ func (mem *Mempool) Close() {
 	mlog.Info("mempool module closed")
 }
 
-//SetQueueClient 初始化mempool模块
+// SetQueueClient 初始化mempool模块
 func (mem *Mempool) SetQueueClient(cli queue.Client) {
 	mem.client = cli
 	mem.client.Sub("mempool")
@@ -132,7 +135,7 @@ func (mem *Mempool) SetMinFee(fee int64) {
 	mem.proxyMtx.Unlock()
 }
 
-//SetQueueCache 设置排队策略
+// SetQueueCache 设置排队策略
 func (mem *Mempool) SetQueueCache(qcache QueueCache) {
 	mem.cache.SetQueueCache(qcache)
 }
@@ -172,7 +175,68 @@ func (mem *Mempool) filterTxList(count int64, dupMap map[string]bool, isAll bool
 		}
 		return true
 	})
+
+	if mem.client.GetConfig().IsFork(mem.header.GetHeight(), "ForkCheckEthTxSort") {
+		//对txs 进行排序
+		txs = mem.sortEthSignTyTx(txs)
+	}
 	return txs
+}
+
+// 对eth signtype 的交易，同地址下nonce 按照从小到达的顺序排序
+// 确保nonce 按照递增顺序发给blockchain
+func (mem *Mempool) sortEthSignTyTx(txs []*types.Transaction) []*types.Transaction {
+	//平行链架构下，主链节点无法获取到平行链evm的nonce
+	var merge []*types.Transaction
+	var ethsignTxs = make(map[string]map[int64]*types.Transaction)
+	for _, tx := range txs {
+		//只有eth 签名且非平行链交易才能进入mempool 中进行 nonce 排序
+		if types.IsEthSignID(tx.GetSignature().GetTy()) && !bytes.HasPrefix(tx.GetExecer(), []byte(types.ParaKeyX)) {
+			//暂时不考虑组交易的情况
+			if _, ok := ethsignTxs[tx.From()]; !ok {
+				ethsignTxs[tx.From()] = make(map[int64]*types.Transaction)
+			}
+			ethsignTxs[tx.From()][tx.GetNonce()] = tx
+			continue
+		}
+		//非eth 签名 和 平行链交易 在主网节点中直接返回给blockchain,因为主网节点不知道此tx.From地址在主网节点的nonce 状态，没法排序，只能在平行链节点rpc层过滤掉
+		merge = append(merge, tx)
+	}
+	//没有ethsign 交易直接返回
+	if len(merge) == len(txs) {
+		return txs
+	}
+	//sort
+	for from, txs := range ethsignTxs {
+		currentNonce := mem.getCurrentNonce(from)
+		for nonce := currentNonce; ; nonce++ {
+			if tx, ok := txs[nonce]; ok {
+				merge = append(merge, tx)
+
+			} else {
+				break
+			}
+		}
+
+	}
+
+	return merge
+}
+
+func (mem *Mempool) getCurrentNonce(addr string) int64 {
+	msg := mem.client.NewMessage("rpc", types.EventGetEvmNonce, &types.ReqEvmAccountNonce{
+		Addr: addr,
+	})
+	mem.client.Send(msg, true)
+	reply, err := mem.client.WaitTimeout(msg, time.Second*2)
+	if err == nil {
+		nonceInfo, ok := reply.GetData().(*types.EvmAccountNonce)
+		if ok {
+			return nonceInfo.GetNonce()
+		}
+	}
+	return 0
+
 }
 
 // RemoveTxs 从mempool中删除给定Hash的txs
@@ -201,8 +265,9 @@ func (mem *Mempool) PushTx(tx *types.Transaction) error {
 	return err
 }
 
-//  setHeader设置mempool.header
+// setHeader设置mempool.header
 func (mem *Mempool) setHeader(h *types.Header) {
+	atomic.StoreInt64(&mem.currHeight, h.Height)
 	mem.proxyMtx.Lock()
 	mem.header = h
 	mem.proxyMtx.Unlock()
@@ -215,7 +280,7 @@ func (mem *Mempool) GetHeader() *types.Header {
 	return mem.header
 }
 
-//IsClose 判断是否mempool 关闭
+// IsClose 判断是否mempool 关闭
 func (mem *Mempool) isClose() bool {
 	return atomic.LoadInt32(&mem.isclose) == 1
 }
@@ -403,13 +468,14 @@ func (mem *Mempool) delBlock(block *types.Block) {
 			tx = group.Tx()
 			i = i + groupCount - 1
 		}
-		err := tx.Check(cfg, mem.GetHeader().GetHeight(), mem.cfg.MinTxFeeRate, mem.cfg.MaxTxFee)
+		err := tx.Check(cfg, mem.GetHeader().GetHeight(), mem.cfg.MinTxFeeRate, mem.api.GetConfig().GetMaxTxFee(mem.GetHeader().GetHeight()))
 		if err != nil {
 			continue
 		}
 		if !mem.checkExpireValid(tx) {
 			continue
 		}
+
 		err = mem.PushTx(tx)
 		if err != nil {
 			mlog.Error("mem", "push tx err", err)
@@ -529,7 +595,9 @@ func (mem *Mempool) pushDelayTxRoutine() {
 	push2Mempool := func(tx *types.Transaction) {
 		_, err := mem.getAPI().SendTx(tx)
 		if err != nil {
-			mlog.Error("pushDelayTxRoutine", "txHash", hex.EncodeToString(tx.Hash()), "send tx err", err)
+			mlog.Error("sendDelayTx", "height", mem.Height(), "txHash", hex.EncodeToString(tx.Hash()), "send tx err", err)
+		} else {
+			mlog.Info("sendDelayTx", "txHash", hex.EncodeToString(tx.Hash()))
 		}
 		// try later if mempool is full
 		if err == types.ErrMemFull {

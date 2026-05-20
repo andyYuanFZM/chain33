@@ -5,13 +5,12 @@
 package mempool
 
 import (
-	"math"
 	"sync"
 
 	"github.com/33cn/chain33/types"
 )
 
-//QueueCache 排队交易处理
+// QueueCache 排队交易处理
 type QueueCache interface {
 	Exist(hash string) bool
 	GetItem(hash string) (*Item, error)
@@ -30,7 +29,7 @@ type Item struct {
 	EnterTime int64
 }
 
-//TxCache 管理交易cache 包括账户索引，最后的交易，排队策略缓存
+// TxCache 管理交易cache 包括账户索引，最后的交易，排队策略缓存
 type txCache struct {
 	*AccountTxIndex
 	*LastTxCache
@@ -40,7 +39,7 @@ type txCache struct {
 	delayCache *delayTxCache
 }
 
-//NewTxCache init accountIndex and last cache
+// NewTxCache init accountIndex and last cache
 func newCache(maxTxPerAccount int64, sizeLast int64, poolCacheSize int64) *txCache {
 	return &txCache{
 		AccountTxIndex: NewAccountTxIndex(int(maxTxPerAccount)),
@@ -50,12 +49,12 @@ func newCache(maxTxPerAccount int64, sizeLast int64, poolCacheSize int64) *txCac
 	}
 }
 
-//SetQueueCache set queue cache , 这个接口可以扩展
+// SetQueueCache set queue cache , 这个接口可以扩展
 func (cache *txCache) SetQueueCache(qcache QueueCache) {
 	cache.qcache = qcache
 }
 
-//Remove 移除txCache中给定tx
+// Remove 移除txCache中给定tx
 func (cache *txCache) Remove(hash string) {
 	item, err := cache.qcache.GetItem(hash)
 	if err != nil {
@@ -66,13 +65,13 @@ func (cache *txCache) Remove(hash string) {
 	if err != nil {
 		mlog.Error("Remove", "cache Remove err", err)
 	}
-	cache.AccountTxIndex.Remove(tx)
-	cache.LastTxCache.Remove(tx)
+	cache.AccountTxIndex.Remove(tx, hash)
+	cache.LastTxCache.Remove(hash)
 	cache.totalFee -= tx.Fee
-	cache.SHashTxCache.Remove(tx)
+	cache.SHashTxCache.Remove(hash)
 }
 
-//Exist 是否存在
+// Exist 是否存在
 func (cache *txCache) Exist(hash string) bool {
 	if cache.qcache == nil {
 		return false
@@ -80,7 +79,7 @@ func (cache *txCache) Exist(hash string) bool {
 	return cache.qcache.Exist(hash)
 }
 
-//Size cache tx num
+// Size cache tx num
 func (cache *txCache) Size() int {
 	if cache.qcache == nil {
 		return 0
@@ -88,12 +87,12 @@ func (cache *txCache) Size() int {
 	return cache.qcache.Size()
 }
 
-//TotalFee 手续费总和
+// TotalFee 手续费总和
 func (cache *txCache) TotalFee() int64 {
 	return cache.totalFee
 }
 
-//Walk iter all txs
+// Walk iter all txs
 func (cache *txCache) Walk(count int, cb func(tx *Item) bool) {
 	if cache.qcache == nil {
 		return
@@ -101,30 +100,31 @@ func (cache *txCache) Walk(count int, cb func(tx *Item) bool) {
 	cache.qcache.Walk(count, cb)
 }
 
-//RemoveTxs 删除一组交易
+// RemoveTxs 删除一组交易
 func (cache *txCache) RemoveTxs(txs []string) {
 	for _, t := range txs {
 		cache.Remove(t)
 	}
 }
 
-//Push 存入交易到cache 中
+// Push 存入交易到cache 中
 func (cache *txCache) Push(tx *types.Transaction) error {
 	if !cache.AccountTxIndex.CanPush(tx) {
 		return types.ErrManyTx
 	}
 	item := &Item{Value: tx, Priority: tx.Fee, EnterTime: types.Now().Unix()}
+	txHash := tx.Hash()
 	err := cache.qcache.Push(item)
 	if err != nil {
 		return err
 	}
-	err = cache.AccountTxIndex.Push(tx)
+	err = cache.AccountTxIndex.Push(tx, string(txHash))
 	if err != nil {
 		return err
 	}
-	cache.LastTxCache.Push(tx)
+	cache.LastTxCache.Push(tx, string(txHash))
 	cache.totalFee += tx.Fee
-	cache.SHashTxCache.Push(tx)
+	cache.SHashTxCache.Push(tx, txHash)
 	return nil
 }
 
@@ -142,7 +142,7 @@ func (cache *txCache) removeExpiredTx(cfg *types.Chain33Config, height, blocktim
 	}
 }
 
-//判断交易是否过期
+// 判断交易是否过期
 func isExpired(cfg *types.Chain33Config, item *Item, height, blockTime int64) bool {
 	if types.Now().Unix()-item.EnterTime >= mempoolExpiredInterval {
 		return true
@@ -153,7 +153,7 @@ func isExpired(cfg *types.Chain33Config, item *Item, height, blockTime int64) bo
 	return false
 }
 
-//getTxByHash 通过交易hash获取tx交易信息
+// getTxByHash 通过交易hash获取tx交易信息
 func (cache *txCache) getTxByHash(hash string) *types.Transaction {
 	item, err := cache.qcache.GetItem(hash)
 	if err != nil {
@@ -162,22 +162,20 @@ func (cache *txCache) getTxByHash(hash string) *types.Transaction {
 	return item.Value
 }
 
-//delayTxCache 延时交易缓存
+// delayTxCache 延时交易缓存
 type delayTxCache struct {
-	size              int
-	txCache           map[int64][]*types.Transaction // 以延时时间作为key索引
-	hashCache         map[string]int64               //哈希缓存，用于查重
-	lock              sync.RWMutex
-	minDelayBlockTime int64
+	size      int
+	txCache   map[int64][]*types.Transaction // 以延时时间作为key索引
+	hashCache map[string]int64               //哈希缓存，用于查重
+	lock      sync.RWMutex
 }
 
 // new txCache
 func newDelayTxCache(size int) *delayTxCache {
 	return &delayTxCache{
-		size:              size,
-		txCache:           make(map[int64][]*types.Transaction, 16),
-		hashCache:         make(map[string]int64, 32),
-		minDelayBlockTime: math.MaxInt64,
+		size:      size,
+		txCache:   make(map[int64][]*types.Transaction, 16),
+		hashCache: make(map[string]int64, 32),
 	}
 }
 
@@ -205,11 +203,6 @@ func (c *delayTxCache) addDelayTx(tx *types.DelayTx) error {
 	}
 	txList = append(txList, tx.GetTx())
 	c.txCache[tx.EndDelayTime] = txList
-
-	// record min block time delay
-	if tx.EndDelayTime > types.ExpireBound && tx.EndDelayTime < c.minDelayBlockTime {
-		c.minDelayBlockTime = tx.EndDelayTime
-	}
 	return nil
 }
 
@@ -222,10 +215,7 @@ func (c *delayTxCache) delExpiredTxs(lastBlockTime, currBlockTime, currBlockHeig
 		return nil
 	}
 	delList := make([]*types.Transaction, 0)
-	// narrow loop range
-	if lastBlockTime < c.minDelayBlockTime {
-		lastBlockTime = c.minDelayBlockTime - 1
-	}
+
 	// 延时时刻为区块时间
 	for t := lastBlockTime + 1; t <= currBlockTime; t++ {
 

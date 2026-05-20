@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	cryptocli "github.com/33cn/chain33/common/crypto/client"
+
 	"github.com/33cn/chain33/p2p"
 
 	"github.com/33cn/chain33/account"
@@ -47,10 +49,10 @@ func init() {
 	log.SetLogLevel("info")
 }
 
-//保证只有一个chain33 会运行
+// 保证只有一个chain33 会运行
 var lognode = log15.New("module", "lognode")
 
-//Chain33Mock :
+// Chain33Mock :
 type Chain33Mock struct {
 	random   *rand.Rand
 	q        queue.Queue
@@ -69,14 +71,15 @@ type Chain33Mock struct {
 	datadir  string
 	lastsend []byte
 	mu       sync.Mutex
+	crypto   queue.Module
 }
 
-//GetDefaultConfig :
+// GetDefaultConfig :
 func GetDefaultConfig() *types.Chain33Config {
 	return types.NewChain33Config(types.GetDefaultCfgstring())
 }
 
-//NewWithConfig :
+// NewWithConfig :
 func NewWithConfig(cfg *types.Chain33Config, mockapi client.QueueProtocolAPI) *Chain33Mock {
 	return newWithConfig(cfg, mockapi)
 }
@@ -99,7 +102,6 @@ func newWithConfig(cfg *types.Chain33Config, mockapi client.QueueProtocolAPI) *C
 func newWithConfigNoLock(cfg *types.Chain33Config, mockapi client.QueueProtocolAPI) *Chain33Mock {
 	mfg := cfg.GetModuleConfig()
 	sub := cfg.GetSubConfig()
-	crypto.Init(mfg.Crypto, sub.Crypto)
 	q := queue.New("channel")
 	q.SetConfig(cfg)
 	types.Debug = false
@@ -107,6 +109,9 @@ func newWithConfigNoLock(cfg *types.Chain33Config, mockapi client.QueueProtocolA
 	mock := &Chain33Mock{cfg: mfg, sub: sub, q: q, datadir: datadir}
 	mock.random = rand.New(rand.NewSource(types.Now().UnixNano()))
 
+	address.Init(mfg.Address)
+	mock.crypto = cryptocli.New()
+	mock.crypto.SetQueueClient(q.Client())
 	mock.exec = executor.New(cfg)
 	mock.exec.SetQueueClient(q.Client())
 	lognode.Info("init exec")
@@ -127,14 +132,6 @@ func newWithConfigNoLock(cfg *types.Chain33Config, mockapi client.QueueProtocolA
 	mock.mem.SetQueueClient(q.Client())
 	mock.mem.Wait()
 	lognode.Info("init mempool")
-	if mfg.P2P.Enable {
-		mock.network = p2p.NewP2PMgr(cfg)
-		mock.network.SetQueueClient(q.Client())
-	} else {
-		mock.network = &mockP2P{}
-		mock.network.SetQueueClient(q.Client())
-	}
-	lognode.Info("init P2P")
 	cli := q.Client()
 	w := wallet.New(cfg)
 	mock.client = q.Client()
@@ -150,6 +147,14 @@ func newWithConfigNoLock(cfg *types.Chain33Config, mockapi client.QueueProtocolA
 		newWalletRealize(mockapi)
 	}
 	mock.api = mockapi
+	if mfg.P2P.Enable {
+		mock.network = p2p.NewP2PMgr(cfg)
+		mock.network.SetQueueClient(q.Client())
+	} else {
+		mock.network = &mockP2P{}
+		mock.network.SetQueueClient(q.Client())
+	}
+	lognode.Info("init P2P")
 	server := rpc.New(cfg)
 	server.SetAPI(mock.api)
 	server.SetQueueClientNoListen(q.Client())
@@ -157,7 +162,7 @@ func newWithConfigNoLock(cfg *types.Chain33Config, mockapi client.QueueProtocolA
 	return mock
 }
 
-//New :
+// New :
 func New(cfgpath string, mockapi client.QueueProtocolAPI) *Chain33Mock {
 	var cfg *types.Chain33Config
 	if cfgpath == "" || cfgpath == "--notset--" || cfgpath == "--free--" {
@@ -172,12 +177,12 @@ func New(cfgpath string, mockapi client.QueueProtocolAPI) *Chain33Mock {
 	return newWithConfig(cfg, mockapi)
 }
 
-//Listen :
+// Listen :
 func (mock *Chain33Mock) Listen() {
 	pluginmgr.AddRPC(mock.rpc)
 	var portgrpc, portjsonrpc int
 	for {
-		portgrpc, portjsonrpc = mock.rpc.Listen()
+		portgrpc, portjsonrpc, _, _ = mock.rpc.Listen()
 		if portgrpc != 0 && portjsonrpc != 0 {
 			break
 		}
@@ -193,20 +198,7 @@ func (mock *Chain33Mock) Listen() {
 	}
 }
 
-//ModifyParaClient modify para config
-func ModifyParaClient(cfg *types.Chain33Config, gaddr string) {
-	sub := cfg.GetSubConfig()
-	if sub.Consensus["para"] != nil {
-		data, err := types.ModifySubConfig(sub.Consensus["para"], "ParaRemoteGrpcClient", gaddr)
-		if err != nil {
-			panic(err)
-		}
-		sub.Consensus["para"] = data
-		cfg.S("config.consensus.sub.para.ParaRemoteGrpcClient", gaddr)
-	}
-}
-
-//GetBlockChain :
+// GetBlockChain :
 func (mock *Chain33Mock) GetBlockChain() *blockchain.BlockChain {
 	return mock.chain
 }
@@ -216,7 +208,7 @@ func setFee(cfg *types.Config, fee int64) {
 	cfg.Wallet.MinFee = fee
 }
 
-//GetJSONC :
+// GetJSONC :
 func (mock *Chain33Mock) GetJSONC() *jsonclient.JSONClient {
 	jsonc, err := jsonclient.NewJSONClient("http://" + mock.cfg.RPC.JrpcBindAddr + "/")
 	if err != nil {
@@ -225,7 +217,7 @@ func (mock *Chain33Mock) GetJSONC() *jsonclient.JSONClient {
 	return jsonc
 }
 
-//SendAndSign :
+// SendAndSign :
 func (mock *Chain33Mock) SendAndSign(priv crypto.PrivKey, hextx string) ([]byte, error) {
 	txbytes, err := common.FromHex(hextx)
 	if err != nil {
@@ -245,7 +237,7 @@ func (mock *Chain33Mock) SendAndSign(priv crypto.PrivKey, hextx string) ([]byte,
 	return reply.GetMsg(), nil
 }
 
-//SendAndSignNonce 用外部传入的nonce 重写nonce
+// SendAndSignNonce 用外部传入的nonce 重写nonce
 func (mock *Chain33Mock) SendAndSignNonce(priv crypto.PrivKey, hextx string, nonce int64) ([]byte, error) {
 	txbytes, err := common.FromHex(hextx)
 	if err != nil {
@@ -296,32 +288,33 @@ func newWalletRealize(qAPI client.QueueProtocolAPI) {
 	}
 }
 
-//GetAPI :
+// GetAPI :
 func (mock *Chain33Mock) GetAPI() client.QueueProtocolAPI {
 	return mock.api
 }
 
-//GetRPC :
+// GetRPC :
 func (mock *Chain33Mock) GetRPC() *rpc.RPC {
 	return mock.rpc
 }
 
-//GetCfg :
+// GetCfg :
 func (mock *Chain33Mock) GetCfg() *types.Config {
 	return mock.cfg
 }
 
-//GetLastSendTx :
+// GetLastSendTx :
 func (mock *Chain33Mock) GetLastSendTx() []byte {
 	return mock.lastsend
 }
 
-//Close :
+// Close :
 func (mock *Chain33Mock) Close() {
 	mock.closeNoLock()
 }
 
 func (mock *Chain33Mock) closeNoLock() {
+	mock.crypto.Close()
 	lognode.Info("network close")
 	mock.network.Close()
 	lognode.Info("network close")
@@ -346,7 +339,32 @@ func (mock *Chain33Mock) closeNoLock() {
 	}
 }
 
-//WaitHeight :
+// WaitHeightTimeout wait with timeout
+func (mock *Chain33Mock) WaitHeightTimeout(height int64, timeout int64) error {
+
+	timer := time.NewTimer(time.Second * time.Duration(timeout))
+
+	for {
+
+		select {
+		case <-timer.C:
+			return types.ErrTimeout
+		default:
+			header, err := mock.api.GetLastHeader()
+			if err != nil {
+				return err
+			}
+			if header.Height >= height {
+				return nil
+			}
+			time.Sleep(time.Second / 10)
+
+		}
+	}
+
+}
+
+// WaitHeight :
 func (mock *Chain33Mock) WaitHeight(height int64) error {
 	for {
 		header, err := mock.api.GetLastHeader()
@@ -361,7 +379,7 @@ func (mock *Chain33Mock) WaitHeight(height int64) error {
 	return nil
 }
 
-//WaitTx :
+// WaitTx :
 func (mock *Chain33Mock) WaitTx(hash []byte) (*rpctypes.TransactionDetail, error) {
 	if hash == nil {
 		return nil, nil
@@ -382,7 +400,7 @@ func (mock *Chain33Mock) WaitTx(hash []byte) (*rpctypes.TransactionDetail, error
 	}
 }
 
-//SendHot :
+// SendHot :
 func (mock *Chain33Mock) SendHot() error {
 	types.AssertConfig(mock.client)
 	tx := util.CreateCoinsTx(mock.client.GetConfig(), mock.GetGenesisKey(), mock.GetHotAddress(), 10000*types.DefaultCoinPrecision)
@@ -390,7 +408,7 @@ func (mock *Chain33Mock) SendHot() error {
 	return mock.Wait()
 }
 
-//SendTx :
+// SendTx :
 func (mock *Chain33Mock) SendTx(tx *types.Transaction) []byte {
 	reply, err := mock.GetAPI().SendTx(tx)
 	if err != nil {
@@ -400,14 +418,14 @@ func (mock *Chain33Mock) SendTx(tx *types.Transaction) []byte {
 	return reply.GetMsg()
 }
 
-//SetLastSend :
+// SetLastSend :
 func (mock *Chain33Mock) SetLastSend(hash []byte) {
 	mock.mu.Lock()
 	mock.lastsend = hash
 	mock.mu.Unlock()
 }
 
-//SendTxRPC :
+// SendTxRPC :
 func (mock *Chain33Mock) SendTxRPC(tx *types.Transaction) []byte {
 	var txhash string
 	hextx := common.ToHex(types.Encode(tx))
@@ -423,7 +441,7 @@ func (mock *Chain33Mock) SendTxRPC(tx *types.Transaction) []byte {
 	return hash
 }
 
-//Wait :
+// Wait :
 func (mock *Chain33Mock) Wait() error {
 	if mock.lastsend == nil {
 		return nil
@@ -432,7 +450,7 @@ func (mock *Chain33Mock) Wait() error {
 	return err
 }
 
-//GetAccount :
+// GetAccount :
 func (mock *Chain33Mock) GetAccount(stateHash []byte, addr string) *types.Account {
 	statedb := executor.NewStateDB(mock.client, stateHash, nil, nil)
 	types.AssertConfig(mock.client)
@@ -441,7 +459,7 @@ func (mock *Chain33Mock) GetAccount(stateHash []byte, addr string) *types.Accoun
 	return acc.LoadAccount(addr)
 }
 
-//GetExecAccount :get execer account info
+// GetExecAccount :get execer account info
 func (mock *Chain33Mock) GetExecAccount(stateHash []byte, execer, addr string) *types.Account {
 	statedb := executor.NewStateDB(mock.client, stateHash, nil, nil)
 	types.AssertConfig(mock.client)
@@ -450,7 +468,7 @@ func (mock *Chain33Mock) GetExecAccount(stateHash []byte, execer, addr string) *
 	return acc.LoadExecAccount(addr, address.ExecAddress(execer))
 }
 
-//GetBlock :
+// GetBlock :
 func (mock *Chain33Mock) GetBlock(height int64) *types.Block {
 	blocks, err := mock.api.GetBlocks(&types.ReqBlocks{Start: height, End: height})
 	if err != nil {
@@ -459,7 +477,7 @@ func (mock *Chain33Mock) GetBlock(height int64) *types.Block {
 	return blocks.Items[0].Block
 }
 
-//GetLastBlock :
+// GetLastBlock :
 func (mock *Chain33Mock) GetLastBlock() *types.Block {
 	header, err := mock.api.GetLastHeader()
 	if err != nil {
@@ -468,35 +486,35 @@ func (mock *Chain33Mock) GetLastBlock() *types.Block {
 	return mock.GetBlock(header.Height)
 }
 
-//GetClient :
+// GetClient :
 func (mock *Chain33Mock) GetClient() queue.Client {
 	return mock.client
 }
 
-//GetHotKey :
+// GetHotKey :
 func (mock *Chain33Mock) GetHotKey() crypto.PrivKey {
 	return util.TestPrivkeyList[0]
 }
 
-//GetHotAddress :
+// GetHotAddress :
 func (mock *Chain33Mock) GetHotAddress() string {
-	return address.PubKeyToAddress(mock.GetHotKey().PubKey().Bytes()).String()
+	return address.PubKeyToAddr(address.DefaultID, mock.GetHotKey().PubKey().Bytes())
 }
 
-//GetGenesisKey :
+// GetGenesisKey :
 func (mock *Chain33Mock) GetGenesisKey() crypto.PrivKey {
 	return util.TestPrivkeyList[1]
 }
 
-//GetGenesisAddress :
+// GetGenesisAddress :
 func (mock *Chain33Mock) GetGenesisAddress() string {
-	return address.PubKeyToAddress(mock.GetGenesisKey().PubKey().Bytes()).String()
+	return address.PubKeyToAddr(address.DefaultID, mock.GetGenesisKey().PubKey().Bytes())
 }
 
 type mockP2P struct {
 }
 
-//SetQueueClient :
+// SetQueueClient :
 func (m *mockP2P) SetQueueClient(client queue.Client) {
 	go func() {
 		p2pKey := "p2p"
@@ -507,7 +525,7 @@ func (m *mockP2P) SetQueueClient(client queue.Client) {
 				msg.Reply(client.NewMessage(p2pKey, types.EventPeerList, &types.PeerList{}))
 			case types.EventGetNetInfo:
 				msg.Reply(client.NewMessage(p2pKey, types.EventPeerList, &types.NodeNetInfo{}))
-			case types.EventTxBroadcast, types.EventBlockBroadcast:
+			case types.EventTxBroadcast, types.EventBlockBroadcast, types.EventAddBlock:
 				client.FreeMessage(msg)
 			default:
 				msg.ReplyErr("p2p->Do not support "+types.GetEventName(int(msg.Ty)), types.ErrNotSupport)
@@ -516,9 +534,9 @@ func (m *mockP2P) SetQueueClient(client queue.Client) {
 	}()
 }
 
-//Wait for ready
+// Wait for ready
 func (m *mockP2P) Wait() {}
 
-//Close :
+// Close :
 func (m *mockP2P) Close() {
 }

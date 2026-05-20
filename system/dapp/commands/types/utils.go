@@ -9,6 +9,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/spf13/cobra"
+
 	"github.com/33cn/chain33/common"
 	"github.com/33cn/chain33/system/crypto/common/authority/utils"
 
@@ -70,7 +72,7 @@ func SendToAddress(rpcAddr string, from string, to string, amount int64, note st
 	if isWithdraw {
 		amt = -amount
 	}
-	params := types.ReqWalletSendToAddress{From: from, To: to, Amount: amt, Note: note}
+	params := &types.ReqWalletSendToAddress{From: from, To: to, Amount: amt, Note: note}
 	if !isToken {
 		params.IsToken = false
 	} else {
@@ -93,7 +95,7 @@ func CreateRawTx(paraName string, to string, amount float64, note string, isWith
 	}
 	//检测to地址的合法性
 	if to != "" {
-		if err := address.CheckAddress(to); err != nil {
+		if err := address.CheckAddress(to, -1); err != nil {
 			return "", types.ErrInvalidAddress
 		}
 	}
@@ -127,7 +129,11 @@ func CreateRawTx(paraName string, to string, amount float64, note string, isWith
 	if paraName == "" {
 		tx = &types.Transaction{Execer: execer, Payload: types.Encode(transfer), To: to}
 	} else {
-		tx = &types.Transaction{Execer: execer, Payload: types.Encode(transfer), To: address.ExecAddress(string(execer))}
+		execAddr, err := address.GetExecAddress(string(execer), cfg.DefaultAddressID)
+		if err != nil {
+			return "", err
+		}
+		tx = &types.Transaction{Execer: execer, Payload: types.Encode(transfer), To: execAddr}
 	}
 
 	tx, err = types.FormatTxExt(cfg.ChainID, len(paraName) > 0, cfg.MinTxFeeRate, string(execer), tx)
@@ -139,14 +145,13 @@ func CreateRawTx(paraName string, to string, amount float64, note string, isWith
 }
 
 // GetExecAddr get exec address func
-func GetExecAddr(exec string) (string, error) {
+// addressID should based on server side(node)
+func GetExecAddr(exec string, addressID int32) (string, error) {
 	if ok := types.IsAllowExecName([]byte(exec), []byte(exec)); !ok {
 		return "", types.ErrExecNameNotAllow
 	}
-
-	addrResult := address.ExecAddress(exec)
-	result := addrResult
-	return result, nil
+	addrResult, err := address.GetExecAddress(exec, addressID)
+	return addrResult, err
 }
 
 func getRealExecName(paraName string, name string) string {
@@ -281,7 +286,7 @@ func CreateTxWithCert(signType string, privateKey crypto.PrivKey, hexTx string, 
 	return common.ToHex(types.Encode(&tx)), nil
 }
 
-//GetChainConfig get system config parameters
+// GetChainConfig get system config parameters
 func GetChainConfig(rpcAddr string) (*rpctypes.ChainConfigInfo, error) {
 	rpc, err := jsonclient.NewJSONClient(rpcAddr)
 	if err != nil {
@@ -293,4 +298,20 @@ func GetChainConfig(rpcAddr string) (*rpctypes.ChainConfigInfo, error) {
 		return nil, errors.Wrapf(err, "get chain config")
 	}
 	return &res, nil
+}
+
+// SendCreateTxRPC create transaction json rpc
+func SendCreateTxRPC(cmd *cobra.Command, exec, actionName string, req types.Message) {
+	rpcAddr, _ := cmd.Flags().GetString("rpc_laddr")
+	paraName, _ := cmd.Flags().GetString("paraName")
+	payLoad := types.MustPBToJSON(req)
+	pm := &rpctypes.CreateTxIn{
+		Execer:     types.GetExecName(exec, paraName),
+		ActionName: actionName,
+		Payload:    payLoad,
+	}
+
+	var res string
+	ctx := jsonclient.NewRPCCtx(rpcAddr, "Chain33.CreateTransaction", pm, &res)
+	ctx.RunWithoutMarshal()
 }

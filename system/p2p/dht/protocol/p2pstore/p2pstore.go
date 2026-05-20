@@ -9,8 +9,8 @@ import (
 	"github.com/33cn/chain33/system/p2p/dht/protocol"
 	types2 "github.com/33cn/chain33/system/p2p/dht/types"
 	"github.com/33cn/chain33/types"
-	"github.com/libp2p/go-libp2p-core/peer"
 	kbt "github.com/libp2p/go-libp2p-kbucket"
+	"github.com/libp2p/go-libp2p/core/peer"
 )
 
 const (
@@ -36,8 +36,9 @@ const maxConcurrency = 10
 
 var log = log15.New("module", "protocol.p2pstore")
 
-//Protocol ...
+// Protocol ...
 type Protocol struct {
+	concurrency      int64
 	*protocol.P2PEnv //协议共享接口变量
 
 	chunkToSync     chan *types.ChunkInfoMsg
@@ -53,8 +54,6 @@ type Protocol struct {
 	//本节点保存的chunk的索引表，会随着网络拓扑结构的变化而变化
 	localChunkInfo      map[string]LocalChunkInfo
 	localChunkInfoMutex sync.RWMutex
-
-	concurrency int64
 
 	// 扩展路由表，每小时更新一次
 	extendRoutingTable *kbt.RoutingTable
@@ -73,7 +72,7 @@ func init() {
 	protocol.RegisterProtocolInitializer(InitProtocol)
 }
 
-//InitProtocol initials the protocol.
+// InitProtocol initials the protocol.
 func InitProtocol(env *protocol.P2PEnv) {
 	exRT, _ := kbt.NewRoutingTable(20, kbt.ConvertPeerID(env.Host.ID()), time.Minute, env.Host.Peerstore(), time.Hour, nil)
 	p := &Protocol{
@@ -92,15 +91,6 @@ func InitProtocol(env *protocol.P2PEnv) {
 	if env.SubConfig.Percentage < types2.MinPercentage || env.SubConfig.Percentage > types2.MaxPercentage {
 		env.SubConfig.Percentage = types2.DefaultPercentage
 	}
-	if env.SubConfig.MinExtendRoutingTableSize == 0 {
-		env.SubConfig.MinExtendRoutingTableSize = types2.DefaultMinExtendRoutingTableSize
-	}
-	if env.SubConfig.MaxExtendRoutingTableSize == 0 {
-		env.SubConfig.MaxExtendRoutingTableSize = types2.DefaultMaxExtendRoutingTableSize
-	}
-	if env.SubConfig.MaxExtendRoutingTableSize < env.SubConfig.MinExtendRoutingTableSize {
-		env.SubConfig.MaxExtendRoutingTableSize = env.SubConfig.MinExtendRoutingTableSize
-	}
 
 	p.initLocalChunkInfoMap()
 
@@ -114,11 +104,11 @@ func InitProtocol(env *protocol.P2PEnv) {
 	protocol.RegisterStreamHandler(p.Host, fetchActivePeer, protocol.HandlerWithWrite(p.handleStreamFetchActivePeer))
 	protocol.RegisterStreamHandler(p.Host, fetchShardPeer, protocol.HandlerWithRW(p.handleStreamFetchShardPeers))
 	protocol.RegisterStreamHandler(p.Host, getHeaderOld, p.handleStreamGetHeaderOld)
-	protocol.RegisterStreamHandler(p.Host, getHeader, protocol.HandlerWithAuthAndSign(p.handleStreamGetHeader))
+	protocol.RegisterStreamHandler(p.Host, getHeader, protocol.HandlerWithAuthAndSign(p.Host, p.handleStreamGetHeader))
 	if !p.SubConfig.DisableShard {
 		protocol.RegisterStreamHandler(p.Host, fullNode, protocol.HandlerWithWrite(p.handleStreamIsFullNode))
 		protocol.RegisterStreamHandler(p.Host, fetchChunk, p.handleStreamFetchChunk) //数据较大，采用特殊写入方式
-		protocol.RegisterStreamHandler(p.Host, getChunkRecord, protocol.HandlerWithAuthAndSign(p.handleStreamGetChunkRecord))
+		protocol.RegisterStreamHandler(p.Host, getChunkRecord, protocol.HandlerWithAuthAndSign(p.Host, p.handleStreamGetChunkRecord))
 	}
 	//同时注册eventHandler，用于处理blockchain模块发来的请求
 	protocol.RegisterEventHandler(types.EventNotifyStoreChunk, p.handleEventNotifyStoreChunk)
@@ -222,7 +212,7 @@ func (p *Protocol) processLocalChunk() {
 		case info := <-p.chunkToDownload:
 			//TODO: 1.根据节点时延排序 2.并发获取数据 3.把一个chunk分成多份分别到多个节点上去获取数据
 			for _, pid := range p.getChunkProviderCache(info.ChunkHash) {
-				bodys, _, err := p.fetchChunkFromPeer(p.Ctx, info, pid)
+				bodys, _, err := p.fetchChunkFromPeer(info, pid)
 				if err != nil {
 					log.Error("processLocalChunk", "fetchChunkFromPeer error", err, "pid", pid, "chunkHash", hex.EncodeToString(info.ChunkHash))
 					continue

@@ -5,13 +5,13 @@ import (
 	"github.com/33cn/chain33/types"
 )
 
-//AccountTxIndex 账户和交易索引
+// AccountTxIndex 账户和交易索引
 type AccountTxIndex struct {
 	maxperaccount int
 	accMap        map[string]*listmap.ListMap
 }
 
-//NewAccountTxIndex 创建一个新的索引
+// NewAccountTxIndex 创建一个新的索引
 func NewAccountTxIndex(maxperaccount int) *AccountTxIndex {
 	return &AccountTxIndex{
 		maxperaccount: maxperaccount,
@@ -52,11 +52,11 @@ func (cache *AccountTxIndex) GetAccTxs(addrs *types.ReqAddrs) *types.Transaction
 	return res
 }
 
-//Remove 根据交易哈希删除对应账户的对应交易
-func (cache *AccountTxIndex) Remove(tx *types.Transaction) {
+// Remove 根据交易哈希删除对应账户的对应交易
+func (cache *AccountTxIndex) Remove(tx *types.Transaction, txHash string) {
 	addr := tx.From()
 	if lm, ok := cache.accMap[addr]; ok {
-		lm.Remove(string(tx.Hash()))
+		lm.Remove(txHash)
 		if lm.Size() == 0 {
 			delete(cache.accMap, addr)
 		}
@@ -64,7 +64,7 @@ func (cache *AccountTxIndex) Remove(tx *types.Transaction) {
 }
 
 // Push push transaction to AccountTxIndex
-func (cache *AccountTxIndex) Push(tx *types.Transaction) error {
+func (cache *AccountTxIndex) Push(tx *types.Transaction, txHash string) error {
 	addr := tx.From()
 	_, ok := cache.accMap[addr]
 	if !ok {
@@ -73,11 +73,11 @@ func (cache *AccountTxIndex) Push(tx *types.Transaction) error {
 	if cache.accMap[addr].Size() >= cache.maxperaccount {
 		return types.ErrManyTx
 	}
-	cache.accMap[addr].Push(string(tx.Hash()), tx)
+	cache.accMap[addr].Push(txHash, tx)
 	return nil
 }
 
-//CanPush 是否可以push 进 account index
+// CanPush 是否可以push 进 account index
 func (cache *AccountTxIndex) CanPush(tx *types.Transaction) bool {
 	if item, ok := cache.accMap[tx.From()]; ok {
 		return item.Size() < cache.maxperaccount

@@ -6,8 +6,8 @@ package executor
 
 import (
 	"fmt"
+
 	"github.com/33cn/chain33/common"
-	"github.com/33cn/chain33/common/address"
 	drivers "github.com/33cn/chain33/system/dapp"
 	"github.com/33cn/chain33/types"
 )
@@ -18,7 +18,7 @@ func init() {
 	RegisterPlugin(addrFeeIndex, &addrFeeIndexPlugin{})
 }
 
-//地址相关交易费列表
+// 地址相关交易费列表
 type addrFeeIndexPlugin struct {
 	pluginBase
 }
@@ -67,7 +67,7 @@ type txFeeIndex struct {
 	index     *types.AddrTxFeeInfo
 }
 
-//交易中 from fee 的索引
+// 交易中 from fee 的索引
 func getTxFeeIndex(executor *executor, tx *types.Transaction, receipt *types.ReceiptData, index int) *txFeeIndex {
 	var txFeeIndexInfo txFeeIndex
 	var txinf types.AddrTxFeeInfo
@@ -77,7 +77,7 @@ func getTxFeeIndex(executor *executor, tx *types.Transaction, receipt *types.Rec
 	txinf.Fee = tx.Fee
 	txinf.Exec = string(tx.Execer)
 	txinf.TxStatus = receipt.Ty
-	txinf.FromAddr = address.PubKeyToAddress(tx.GetSignature().GetPubkey()).String()
+	txinf.FromAddr = tx.From()
 	txinf.ToAddr = tx.GetRealToAddr()
 
 	txFeeIndexInfo.index = &txinf

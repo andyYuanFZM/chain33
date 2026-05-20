@@ -24,9 +24,9 @@ import (
 //多对多消息队列
 //消息：topic
 
-//1. 队列特点：
-//1.1 一个topic 只有一个订阅者（以后会变成多个）目前基本够用，模块都只有一个实例.
-//1.2 消息的回复直接通过消息自带的channel 回复
+// 1. 队列特点：
+// 1.1 一个topic 只有一个订阅者（以后会变成多个）目前基本够用，模块都只有一个实例.
+// 1.2 消息的回复直接通过消息自带的channel 回复
 var qlog = log.New("module", "queue")
 
 const (
@@ -34,7 +34,7 @@ const (
 	defaultLowChanBuffer = 40960
 )
 
-//消息队列的错误
+// 消息队列的错误
 var (
 	ErrIsQueueClosed    = errors.New("ErrIsQueueClosed")
 	ErrQueueTimeout     = errors.New("ErrQueueTimeout")
@@ -50,6 +50,7 @@ type chanSub struct {
 	high    chan *Message
 	low     chan *Message
 	isClose int32
+	done    chan struct{}
 }
 
 // Queue only one obj in project
@@ -162,9 +163,17 @@ func (q *queue) Close() {
 	q.mu.Lock()
 	for topic, ch := range q.chanSubs {
 		if ch.isClose == 0 {
-			ch.high <- &Message{}
-			ch.low <- &Message{}
-			q.chanSubs[topic] = &chanSub{isClose: 1}
+			// Avoid blocking on full channels while closing.
+			select {
+			case ch.high <- &Message{}:
+			default:
+			}
+			select {
+			case ch.low <- &Message{}:
+			default:
+			}
+			close(ch.done)
+			q.chanSubs[topic] = &chanSub{isClose: 1, done: ch.done}
 		}
 	}
 	q.mu.Unlock()
@@ -183,6 +192,7 @@ func (q *queue) chanSub(topic string) *chanSub {
 			high:    make(chan *Message, defaultChanBuffer),
 			low:     make(chan *Message, defaultLowChanBuffer),
 			isClose: 0,
+			done:    make(chan struct{}),
 		}
 	}
 	return q.chanSubs[topic]
@@ -195,11 +205,22 @@ func (q *queue) closeTopic(topic string) {
 	if !ok {
 		return
 	}
-	if sub.isClose == 0 {
-		sub.high <- &Message{}
-		sub.low <- &Message{}
+	if sub.isClose == 1 {
+		return
 	}
-	q.chanSubs[topic] = &chanSub{isClose: 1}
+	if sub.isClose == 0 {
+		// Avoid deadlock when channels are already full during topic close.
+		select {
+		case sub.high <- &Message{}:
+		default:
+		}
+		select {
+		case sub.low <- &Message{}:
+		default:
+		}
+	}
+	close(sub.done)
+	q.chanSubs[topic] = &chanSub{isClose: 1, done: sub.done}
 }
 
 func (q *queue) send(msg *Message, timeout time.Duration) (err error) {
@@ -211,8 +232,12 @@ func (q *queue) send(msg *Message, timeout time.Duration) (err error) {
 		return types.ErrChannelClosed
 	}
 	if timeout == -1 {
-		sub.high <- msg
-		return nil
+		select {
+		case sub.high <- msg:
+			return nil
+		case <-sub.done:
+			return types.ErrChannelClosed
+		}
 	}
 	defer func() {
 		res := recover()

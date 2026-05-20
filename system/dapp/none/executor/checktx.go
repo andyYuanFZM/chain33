@@ -10,9 +10,10 @@ import (
 )
 
 var (
-	errNilDelayTx        = errors.New("errNilDelayTx")
-	errDuplicateDelayTx  = errors.New("errDuplicateDelayTx")
-	errNegativeDelayTime = errors.New("errNegativeDelayTime")
+	errNilDelayTx       = errors.New("errNilDelayTx")
+	errDuplicateDelayTx = errors.New("errDuplicateDelayTx")
+	errInvalidDelayTime = errors.New("errInvalidDelayTime")
+	errDecodeDelayTx    = errors.New("errDecodeDelayTx")
 )
 
 // CheckTx 实现自定义检验交易接口，供框架调用
@@ -45,16 +46,23 @@ func (n *None) CheckTx(tx *types.Transaction, index int) error {
 
 func (n *None) checkCommitDelayTx(tx *types.Transaction, commit *nty.CommitDelayTx, index int) error {
 
-	if commit.GetDelayTx().GetSignature() == nil {
+	delayTx := &types.Transaction{}
+	txByte, err := common.FromHex(commit.GetDelayTx())
+	if err != nil || types.Decode(txByte, delayTx) != nil {
+		return errDecodeDelayTx
+	}
+	if delayTx.GetSignature() == nil {
 		return errNilDelayTx
 	}
 
-	if commit.GetRelativeDelayTime() < 0 {
-		return errNegativeDelayTime
+	cfg := n.GetAPI().GetConfig()
+	isFork := cfg.IsDappFork(n.GetHeight(), nty.NoneX, nty.ForkUseTimeDelay)
+	if (isFork && commit.GetRelativeDelayTime() < 1) ||
+		(!isFork && commit.GetRelativeDelayHeight() < 0) {
+		return errInvalidDelayTime
 	}
 
-	delayTxHash := commit.GetDelayTx().Hash()
-	_, err := n.GetStateDB().Get(formatDelayTxKey(delayTxHash))
+	_, err = n.GetStateDB().Get(formatDelayTxKey(delayTx.Hash()))
 	if err == nil {
 		return errDuplicateDelayTx
 	}

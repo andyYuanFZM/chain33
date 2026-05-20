@@ -18,6 +18,8 @@ type QueueProtocolAPI interface {
 	// +++++++++++++++ mempool interfaces begin
 	// 同步发送交易信息到指定模块，获取应答消息 types.EventTx
 	SendTx(param *types.Transaction) (*types.Reply, error)
+	// types.EventGetAddrTxs
+	GetTxListByAddr(param *types.ReqAddrs) (*types.TransactionDetails, error)
 	// types.EventTxList
 	GetTxList(param *types.TxHashList) (*types.ReplyTxList, error)
 	// types.EventGetMempool
@@ -26,6 +28,8 @@ type QueueProtocolAPI interface {
 	GetLastMempool() (*types.ReplyTxList, error)
 	// types.EventGetProperFee
 	GetProperFee(req *types.ReqProperFee) (*types.ReplyProperFee, error)
+	//types.EventDelTxList
+	RemoveTxsByHashList(hashList *types.TxHashList) error
 	// +++++++++++++++ execs interfaces begin
 	// types.EventBlockChainQuery
 	Query(driver, funcname string, param types.Message) (types.Message, error)
@@ -100,7 +104,7 @@ type QueueProtocolAPI interface {
 	GetLastBlockMainSequence() (*types.Int64, error)
 	//types.EventGetSequenceByHash:
 	GetMainSequenceByHash(param *types.ReqHash) (*types.Int64, error)
-
+	GetHighestBlockNum(param *types.ReqNil) (*types.ReplyBlockHeight, error)
 	// --------------- blockchain interfaces end
 
 	// +++++++++++++++ store interfaces begin
@@ -130,13 +134,20 @@ type QueueProtocolAPI interface {
 	LoadParaTxByTitle(param *types.ReqHeightByTitle) (*types.ReplyHeightByTitle, error)
 	// types.EventGetParaTxByTitleAndHeight
 	GetParaTxByHeight(param *types.ReqParaTxByHeight) (*types.ParaTxDetails, error)
-
 	// get chain config
 	GetConfig() *types.Chain33Config
-
-	// get crypto list
-	GetCryptoList() *types.CryptoList
-
 	// send delay tx
 	SendDelayTx(param *types.DelayTx, waitReply bool) (*types.Reply, error)
+	//AddBlacklist add blacklist
+	AddBlacklist(req *types.BlackPeer) (*types.Reply, error)
+	//DelBlacklist  del blacklist
+	DelBlacklist(req *types.BlackPeer) (*types.Reply, error)
+	//ShowBlacklist  show blacklist
+	ShowBlacklist(req *types.ReqNil) (*types.Blacklist, error)
+	//DialPeer dial the specified  peer
+	DialPeer(in *types.SetPeer) (*types.Reply, error)
+	//ClosePeer close specified peer
+	ClosePeer(in *types.SetPeer) (*types.Reply, error)
+	//GetFinalizedBlock get finalized block choice
+	GetFinalizedBlock() (*types.SnowChoice, error)
 }

@@ -5,8 +5,14 @@
 package commands
 
 import (
+	"encoding/hex"
 	"fmt"
 	"os"
+
+	"github.com/33cn/chain33/system/crypto/secp256k1"
+
+	"github.com/33cn/chain33/common"
+	"github.com/pkg/errors"
 
 	"github.com/33cn/chain33/common/address"
 	"github.com/33cn/chain33/rpc/jsonclient"
@@ -36,6 +42,7 @@ func AccountCmd() *cobra.Command {
 		DumpKeysFileCmd(),
 		ImportKeysFileCmd(),
 		GetAccountCmd(),
+		getPubKeyCmd(),
 	)
 
 	return cmd
@@ -64,7 +71,7 @@ func dumpKey(cmd *cobra.Command, args []string) {
 		Data: addr,
 	}
 	var res types.ReplyString
-	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.DumpPrivkey", params, &res)
+	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.DumpPrivkey", &params, &res)
 	ctx.Run()
 }
 
@@ -146,17 +153,15 @@ func balance(cmd *cobra.Command, args []string) {
 	addr, _ := cmd.Flags().GetString("addr")
 	execer, _ := cmd.Flags().GetString("exec")
 	height, _ := cmd.Flags().GetInt("height")
-	err := address.CheckAddress(addr)
+	err := address.CheckAddress(addr, -1)
 	if err != nil {
-		if err = address.CheckMultiSignAddress(addr); err != nil {
-			fmt.Fprintln(os.Stderr, types.ErrInvalidAddress)
-			return
-		}
+		fmt.Fprintln(os.Stderr, types.ErrInvalidAddress)
+		return
 	}
 	if execer == "" && height == -1 {
 		req := types.ReqAllExecBalance{Addr: addr}
 		var res rpctypes.AllExecBalance
-		ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.GetAllExecBalance", req, &res)
+		ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.GetAllExecBalance", &req, &res)
 		ctx.SetResultCbExt(parseGetAllBalanceRes)
 		cfg, err := commandtypes.GetChainConfig(rpcLaddr)
 		if err != nil {
@@ -175,7 +180,7 @@ func balance(cmd *cobra.Command, args []string) {
 			IsDetail: false,
 		}
 		var res rpctypes.Headers
-		ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.GetHeaders", params, &res)
+		ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.GetHeaders", &params, &res)
 		_, err := ctx.RunResult()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -188,7 +193,7 @@ func balance(cmd *cobra.Command, args []string) {
 	if execer == "" {
 		req := types.ReqAllExecBalance{Addr: addr, StateHash: stateHash}
 		var res rpctypes.AllExecBalance
-		ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.GetAllExecBalance", req, &res)
+		ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.GetAllExecBalance", &req, &res)
 		ctx.SetResultCbExt(parseGetAllBalanceRes)
 		cfg, err := commandtypes.GetChainConfig(rpcLaddr)
 		if err != nil {
@@ -212,7 +217,7 @@ func balance(cmd *cobra.Command, args []string) {
 		StateHash: stateHash,
 	}
 	var res []*rpctypes.Account
-	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.GetBalance", params, &res)
+	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.GetBalance", &params, &res)
 	ctx.SetResultCbExt(parseGetBalanceRes)
 	cfg, err := commandtypes.GetChainConfig(rpcLaddr)
 	if err != nil {
@@ -271,24 +276,27 @@ func addImportKeyFlags(cmd *cobra.Command) {
 
 	cmd.Flags().StringP("label", "l", "", "label for private key")
 	cmd.MarkFlagRequired("label")
+
+	cmd.Flags().Int32P("addressType", "t", 0, "address type ID, btc(0), btcMultiSign(1), eth(2)")
 }
 
 func importKey(cmd *cobra.Command, args []string) {
 	rpcLaddr, _ := cmd.Flags().GetString("rpc_laddr")
 	key, _ := cmd.Flags().GetString("key")
 	label, _ := cmd.Flags().GetString("label")
-
+	addressType, _ := cmd.Flags().GetInt32("addressType")
 	cfg, err := commandtypes.GetChainConfig(rpcLaddr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return
 	}
 	params := types.ReqWalletImportPrivkey{
-		Privkey: key,
-		Label:   label,
+		Privkey:   key,
+		Label:     label,
+		AddressID: addressType,
 	}
 	var res types.WalletAccount
-	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.ImportPrivkey", params, &res)
+	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.ImportPrivkey", &params, &res)
 	ctx.SetResultCbExt(parseImportKeyRes)
 	ctx.RunExt(cfg)
 }
@@ -317,23 +325,25 @@ func NewAccountCmd() *cobra.Command {
 
 func addCreateAccountFlags(cmd *cobra.Command) {
 	cmd.Flags().StringP("label", "l", "", "account label")
+	cmd.Flags().Int32P("addressType", "t", 0, "address type ID, btc(0), btcMultiSign(1), eth(2)")
 	cmd.MarkFlagRequired("label")
 }
 
 func createAccount(cmd *cobra.Command, args []string) {
 	rpcLaddr, _ := cmd.Flags().GetString("rpc_laddr")
 	label, _ := cmd.Flags().GetString("label")
-
+	addressType, _ := cmd.Flags().GetInt32("addressType")
 	cfg, err := commandtypes.GetChainConfig(rpcLaddr)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return
 	}
 	params := types.ReqNewAccount{
-		Label: label,
+		Label:     label,
+		AddressID: addressType,
 	}
 	var res types.WalletAccount
-	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.NewAccount", params, &res)
+	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.NewAccount", &params, &res)
 	ctx.SetResultCbExt(parseCreateAccountRes)
 	ctx.RunExt(cfg)
 }
@@ -349,7 +359,7 @@ func parseCreateAccountRes(arg ...interface{}) (interface{}, error) {
 	return result, nil
 }
 
-//NewRandAccountCmd get rand account
+// NewRandAccountCmd get rand account
 func NewRandAccountCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "rand",
@@ -371,11 +381,49 @@ func getRandAccount(cmd *cobra.Command, args []string) {
 		Lang: lang,
 	}
 	var res types.AccountInfo
-	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.NewRandAccount", params, &res)
+	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.NewRandAccount", &params, &res)
 	ctx.Run()
 }
 
-//PubKeyToAddrCmd get rand account
+func getPubKeyCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "pubkey",
+		Short: "get ecdsa public key from private key",
+		Run:   getPubKey,
+	}
+	addGetPubKeyFlags(cmd)
+	return cmd
+}
+
+func addGetPubKeyFlags(cmd *cobra.Command) {
+	cmd.Flags().StringP("key", "k", "", "ecdsa private key(hex)")
+	cmd.MarkFlagRequired("key")
+}
+func getPubKey(cmd *cobra.Command, args []string) {
+
+	key, _ := cmd.Flags().GetString("key")
+
+	if key == "" {
+		fmt.Fprintln(os.Stderr, "empty private key")
+		return
+	}
+	keyBytes, err := common.FromHex(key)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, errors.Wrap(err, "keyFromHex"))
+		return
+	}
+
+	driver := secp256k1.Driver{}
+	priv, err := driver.PrivKeyFromBytes(keyBytes)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, errors.Wrap(err, "PrivKeyFromBytes"))
+		return
+	}
+
+	fmt.Println(hex.EncodeToString(priv.PubKey().Bytes()))
+}
+
+// PubKeyToAddrCmd get rand account
 func PubKeyToAddrCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "p2addr",
@@ -386,22 +434,29 @@ func PubKeyToAddrCmd() *cobra.Command {
 	return cmd
 }
 func addPubKeyFlags(cmd *cobra.Command) {
+	cmd.Flags().Int32P("addressType", "t", 0, "address type ID, btc(0), btcMultiSign(1), eth(2)")
 	cmd.Flags().StringP("pub", "p", "", "pub key string")
 	cmd.MarkFlagRequired("pub")
 }
 func getPubToAddr(cmd *cobra.Command, args []string) {
-	rpcLaddr, _ := cmd.Flags().GetString("rpc_laddr")
-	pub, _ := cmd.Flags().GetString("pub")
 
-	params := types.ReqString{
-		Data: pub,
+	pub, _ := cmd.Flags().GetString("pub")
+	addressType, _ := cmd.Flags().GetInt32("addressType")
+
+	driver, err := address.LoadDriver(addressType, -1)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, errors.Wrap(err, "LoadAddressDriver"))
+		return
 	}
-	var res types.ReplyString
-	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.PubKeyToAddr", params, &res)
-	ctx.Run()
+	pubHex, err := common.FromHex(pub)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, errors.Wrap(err, "PubKeyFromHex"))
+		return
+	}
+	fmt.Println(driver.PubKeyToAddr(pubHex))
 }
 
-//GetAccountCmd get account by label
+// GetAccountCmd get account by label
 func GetAccountCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "get",
@@ -447,7 +502,8 @@ func getAccount(cmd *cobra.Command, args []string) {
 		Label: label,
 	}
 	var res types.WalletAccount
-	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.GetAccount", params, &res)
+
+	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.GetAccount", &params, &res)
 	ctx.SetResultCbExt(parseSetLabelRes)
 	ctx.RunExt(cfg)
 }
@@ -468,7 +524,7 @@ func setLabel(cmd *cobra.Command, args []string) {
 		Label: label,
 	}
 	var res types.WalletAccount
-	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.SetLabl", params, &res)
+	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.SetLabl", &params, &res)
 	ctx.SetResultCbExt(parseSetLabelRes)
 	ctx.RunExt(cfg)
 }
@@ -484,7 +540,7 @@ func parseSetLabelRes(arg ...interface{}) (interface{}, error) {
 	return result, nil
 }
 
-//DumpKeysFileCmd dump file
+// DumpKeysFileCmd dump file
 func DumpKeysFileCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "dump_keys",
@@ -498,7 +554,7 @@ func DumpKeysFileCmd() *cobra.Command {
 	return cmd
 }
 
-//ImportKeysFileCmd import key
+// ImportKeysFileCmd import key
 func ImportKeysFileCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "import_keys",
@@ -521,7 +577,7 @@ func dumpKeys(cmd *cobra.Command, args []string) {
 		Passwd:   pwd,
 	}
 	var res types.Reply
-	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.DumpPrivkeysFile", params, &res)
+	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.DumpPrivkeysFile", &params, &res)
 	ctx.Run()
 }
 
@@ -534,6 +590,6 @@ func importKeys(cmd *cobra.Command, args []string) {
 		Passwd:   pwd,
 	}
 	var res types.Reply
-	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.ImportPrivkeysFile", params, &res)
+	ctx := jsonclient.NewRPCCtx(rpcLaddr, "Chain33.ImportPrivkeysFile", &params, &res)
 	ctx.Run()
 }

@@ -21,7 +21,7 @@ import (
 	lru "github.com/hashicorp/golang-lru"
 )
 
-//var
+// var
 var (
 	//cache 存贮的block个数
 	zeroHash             [32]byte
@@ -41,7 +41,7 @@ const (
 	defaultChunkBlockNum = 1
 )
 
-//BlockChain 区块链结构体
+// BlockChain 区块链结构体
 type BlockChain struct {
 	client        queue.Client
 	blockCache    *BlockCache
@@ -114,7 +114,7 @@ type BlockChain struct {
 	isStrongConsistency   bool
 	//lock
 	synBlocklock     sync.Mutex
-	peerMaxBlklock   sync.Mutex
+	peerMaxBlklock   sync.RWMutex
 	castlock         sync.Mutex
 	ntpClockSynclock sync.Mutex
 	faultpeerlock    sync.Mutex
@@ -142,9 +142,17 @@ type BlockChain struct {
 	// TODO
 	lastHeight             int64
 	heightNotIncreaseTimes int32
+
+	// 标识区块是否回滚
+	neverRollback bool
+
+	// 是否正在下载chunk
+	chunkDownloading int32
+	forkPointChan    chan int64
+	finalizer        *finalizer
 }
 
-//New new
+// New new
 func New(cfg *types.Chain33Config) *BlockChain {
 	mcfg := cfg.GetModuleConfig().BlockChain
 	futureBlocks, err := lru.New(maxFutureBlocks)
@@ -167,7 +175,7 @@ func New(cfg *types.Chain33Config) *BlockChain {
 		reducewg:           &sync.WaitGroup{},
 
 		syncTask:        newTask(300 * time.Second), //考虑到区块交易多时执行耗时，需要延长task任务的超时时间
-		downLoadTask:    newTask(300 * time.Second),
+		downLoadTask:    newTask(180 * time.Second),
 		chunkRecordTask: newTask(120 * time.Second),
 
 		quit:                make(chan struct{}),
@@ -188,9 +196,11 @@ func New(cfg *types.Chain33Config) *BlockChain {
 		downloadMode:        fastDownLoadMode,
 		blockOnChain:        &BlockOnChain{},
 		onChainTimeout:      0,
+		forkPointChan:       make(chan int64, 1),
 	}
 	blockchain.initConfig(cfg)
 	blockchain.blockCache = newBlockCache(cfg, defaultBlockHashCacheSize)
+	blockchain.neverRollback = cfg.GetModuleConfig().Consensus.NoneRollback
 	return blockchain
 }
 
@@ -223,9 +233,15 @@ func (chain *BlockChain) initConfig(cfg *types.Chain33Config) {
 	chain.initOnChainTimeout()
 	// 	初始化AllowPackHeight
 	initAllowPackHeight(chain.cfg)
+	if mcfg.BlockFinalizeEnableHeight < 0 {
+		mcfg.BlockFinalizeEnableHeight = 0
+	}
+	if mcfg.BlockFinalizeGapHeight <= 0 {
+		mcfg.BlockFinalizeGapHeight = defaultFinalizeGapHeight
+	}
 }
 
-//Close 关闭区块链
+// Close 关闭区块链
 func (chain *BlockChain) Close() {
 	//等待所有的写线程退出，防止数据库写到一半被暂停
 	atomic.StoreInt32(&chain.isclosed, 1)
@@ -260,7 +276,7 @@ func (chain *BlockChain) Close() {
 	chainlog.Info("blockchain module closed")
 }
 
-//SetQueueClient 设置队列
+// SetQueueClient 设置队列
 func (chain *BlockChain) SetQueueClient(client queue.Client) {
 	chain.client = client
 	chain.client.Sub("blockchain")
@@ -270,7 +286,7 @@ func (chain *BlockChain) SetQueueClient(client queue.Client) {
 	stateHash := chain.getStateHash()
 	chain.query = NewQuery(blockStoreDB, chain.client, stateHash)
 	if chain.enablePushSubscribe && chain.isRecordBlockSequence {
-		chain.push = newpush(chain.blockStore, chain.blockStore, chain.client.GetConfig())
+		chain.push = newpush(chain.blockStore, chain.blockStore, chain.client)
 		chainlog.Info("chain push is setup")
 	}
 
@@ -279,6 +295,8 @@ func (chain *BlockChain) SetQueueClient(client queue.Client) {
 	// 获取当前最大chunk连续高度
 	chain.maxSerialChunkNum = chain.blockStore.GetMaxSerialChunkNum()
 
+	chain.finalizer = &finalizer{}
+	chain.finalizer.Init(chain)
 	//recv 消息的处理，共识模块需要获取lastblock从数据库中
 	chain.recvwg.Add(1)
 	//初始化blockchian模块
@@ -286,20 +304,20 @@ func (chain *BlockChain) SetQueueClient(client queue.Client) {
 	go chain.ProcRecvMsg()
 }
 
-//Wait for ready
+// Wait for ready
 func (chain *BlockChain) Wait() {}
 
-//GetStore only used for test
+// GetStore only used for test
 func (chain *BlockChain) GetStore() *BlockStore {
 	return chain.blockStore
 }
 
-//GetOrphanPool 获取孤儿链
+// GetOrphanPool 获取孤儿链
 func (chain *BlockChain) GetOrphanPool() *OrphanPool {
 	return chain.orphanPool
 }
 
-//InitBlockChain 区块链初始化
+// InitBlockChain 区块链初始化
 func (chain *BlockChain) InitBlockChain() {
 	//isRecordBlockSequence配置的合法性检测
 	seqStatus := chain.blockStore.CheckSequenceStatus(chain.isRecordBlockSequence)
@@ -359,7 +377,7 @@ func (chain *BlockChain) getStateHash() []byte {
 	return zeroHash[:]
 }
 
-//SendAddBlockEvent blockchain 模块add block到db之后通知mempool 和consense模块做相应的更新
+// SendAddBlockEvent blockchain 模块add block到db之后通知mempool 和consense模块做相应的更新
 func (chain *BlockChain) SendAddBlockEvent(block *types.BlockDetail) (err error) {
 	if chain.client == nil {
 		chainlog.Error("SendAddBlockEvent: chain client not bind message queue.")
@@ -369,33 +387,31 @@ func (chain *BlockChain) SendAddBlockEvent(block *types.BlockDetail) (err error)
 		chainlog.Error("SendAddBlockEvent block is null")
 		return types.ErrInvalidParam
 	}
-	chainlog.Debug("SendAddBlockEvent", "Height", block.Block.Height)
+	height := block.GetBlock().GetHeight()
+	chainlog.Debug("SendAddBlockEvent", "Height", height)
 
-	chainlog.Debug("SendAddBlockEvent -->>mempool")
-	msg := chain.client.NewMessage("mempool", types.EventAddBlock, block)
-	//此处采用同步发送模式，主要是为了消息在消息队列内部走高速通道，尽快被mempool模块处理
-	if err = chain.client.Send(msg, true); err != nil {
-		chainlog.Error("SendAddBlockEvent -->>mempool", "err", err)
-	}
-	chainlog.Debug("SendAddBlockEvent -->>consensus")
+	// 首先向加密模块推送, 保证交易验签依赖最新的区块信息
+	header := &types.Header{Height: height, BlockTime: block.GetBlock().GetBlockTime()}
+	chain.sendAddBlockEvent("crypto", header, height)
 
-	msg = chain.client.NewMessage("consensus", types.EventAddBlock, block)
-	if err = chain.client.Send(msg, false); err != nil {
-		chainlog.Error("SendAddBlockEvent -->>consensus", "err", err)
-	}
+	chain.sendAddBlockEvent("mempool", block, height)
+	chain.sendAddBlockEvent("consensus", block, height)
+	chain.sendAddBlockEvent("p2p", block.GetBlock(), height)
+	chain.sendAddBlockEvent("wallet", block, height)
 
-	if err = chain.client.Send(chain.client.NewMessage("p2p", types.EventAddBlock, block.GetBlock()), true); err != nil {
-		chainlog.Error("SendAddBlockEvent -->>p2p", "err", err)
-	}
-	chainlog.Debug("SendAddBlockEvent -->>wallet", "height", block.GetBlock().GetHeight())
-	msg = chain.client.NewMessage("wallet", types.EventAddBlock, block)
-	if err = chain.client.Send(msg, false); err != nil {
-		chainlog.Error("SendAddBlockEvent -->>wallet", "err", err)
-	}
 	return nil
 }
 
-//SendBlockBroadcast blockchain模块广播此block到网络中
+func (chain *BlockChain) sendAddBlockEvent(topic string, data interface{}, height int64) {
+	chainlog.Debug("SendAddBlockEvent", "topic", topic)
+	msg := chain.client.NewMessage(topic, types.EventAddBlock, data)
+	//此处采用同步发送模式，主要是为了消息在消息队列内部走高速通道，使得消息能尽快被处理
+	if err := chain.client.Send(msg, true); err != nil {
+		chainlog.Error("SendAddBlockEvent", "topic", topic, "height", height, "err", err)
+	}
+}
+
+// SendBlockBroadcast blockchain模块广播此block到网络中
 func (chain *BlockChain) SendBlockBroadcast(block *types.BlockDetail) {
 	cfg := chain.client.GetConfig()
 	if chain.client == nil {
@@ -409,18 +425,19 @@ func (chain *BlockChain) SendBlockBroadcast(block *types.BlockDetail) {
 	chainlog.Debug("SendBlockBroadcast", "Height", block.Block.Height, "hash", common.ToHex(block.Block.Hash(cfg)))
 
 	msg := chain.client.NewMessage("p2p", types.EventBlockBroadcast, block.Block)
-	err := chain.client.Send(msg, false)
+	// wait reply情况消息队列走高速模式
+	err := chain.client.Send(msg, true)
 	if err != nil {
 		chainlog.Error("SendBlockBroadcast", "Height", block.Block.Height, "hash", common.ToHex(block.Block.Hash(cfg)), "err", err)
 	}
 }
 
-//GetBlockHeight 获取区块高度
+// GetBlockHeight 获取区块高度
 func (chain *BlockChain) GetBlockHeight() int64 {
 	return chain.blockStore.Height()
 }
 
-//GetBlock 用于获取指定高度的block，首先在缓存中获取，如果不存在就从db中获取
+// GetBlock 用于获取指定高度的block，首先在缓存中获取，如果不存在就从db中获取
 func (chain *BlockChain) GetBlock(height int64) (detail *types.BlockDetail, err error) {
 
 	cfg := chain.client.GetConfig()
@@ -457,7 +474,7 @@ func (chain *BlockChain) GetBlock(height int64) (detail *types.BlockDetail, err 
 
 }
 
-//SendDelBlockEvent blockchain 模块 del block从db之后通知mempool 和consense以及wallet模块做相应的更新
+// SendDelBlockEvent blockchain 模块 del block从db之后通知mempool 和consense以及wallet模块做相应的更新
 func (chain *BlockChain) SendDelBlockEvent(block *types.BlockDetail) (err error) {
 	if chain.client == nil {
 		chainlog.Error("SendDelBlockEvent: chain client not bind message queue.")
@@ -489,12 +506,12 @@ func (chain *BlockChain) SendDelBlockEvent(block *types.BlockDetail) (err error)
 	return nil
 }
 
-//GetDB 获取DB
+// GetDB 获取DB
 func (chain *BlockChain) GetDB() dbm.DB {
 	return chain.blockStore.db
 }
 
-//InitCache 初始化缓存
+// InitCache 初始化缓存
 func (chain *BlockChain) InitCache(currHeight int64) {
 
 	if !chain.client.GetConfig().IsEnable("TxHeight") {
@@ -530,7 +547,7 @@ func (chain *BlockChain) InitCache(currHeight int64) {
 	}
 }
 
-//InitIndexAndBestView 第一次启动之后需要将数据库中最新的128个block的node添加到index和bestchain中
+// InitIndexAndBestView 第一次启动之后需要将数据库中最新的128个block的node添加到index和bestchain中
 // 主要是为了接下来分叉时的block处理，.........todo
 func (chain *BlockChain) InitIndexAndBestView() {
 	//获取lastblocks从数据库,创建bestviewtip节点
@@ -578,7 +595,7 @@ func (chain *BlockChain) InitIndexAndBestView() {
 
 }
 
-//UpdateRoutine 定时延时广播futureblock
+// UpdateRoutine 定时延时广播futureblock
 func (chain *BlockChain) UpdateRoutine() {
 	//1秒尝试检测一次futureblock，futureblock的time小于当前系统时间就广播此block
 	futureblockTicker := time.NewTicker(1 * time.Second)
@@ -595,7 +612,7 @@ func (chain *BlockChain) UpdateRoutine() {
 	}
 }
 
-//ProcFutureBlocks 循环遍历所有futureblocks，当futureblock的block生成time小于当前系统时间就将此block广播出去
+// ProcFutureBlocks 循环遍历所有futureblocks，当futureblock的block生成time小于当前系统时间就将此block广播出去
 func (chain *BlockChain) ProcFutureBlocks() {
 	cfg := chain.client.GetConfig()
 	for _, hash := range chain.futureBlocks.Keys() {
@@ -613,12 +630,12 @@ func (chain *BlockChain) ProcFutureBlocks() {
 	}
 }
 
-//SetValueByKey 设置kv对到blockchain数据库
+// SetValueByKey 设置kv对到blockchain数据库
 func (chain *BlockChain) SetValueByKey(kvs *types.LocalDBSet) error {
 	return chain.blockStore.SetConsensusPara(kvs)
 }
 
-//GetValueByKey 通过key值从blockchain数据库中获取value值
+// GetValueByKey 通过key值从blockchain数据库中获取value值
 func (chain *BlockChain) GetValueByKey(keys *types.LocalDBGet) *types.LocalReplyValue {
 	return chain.blockStore.Get(keys)
 }
@@ -630,7 +647,7 @@ func (chain *BlockChain) AddCacheBlock(detail *types.BlockDetail) {
 	chain.blockCache.AddBlock(detail)
 }
 
-//DelCacheBlock 删除缓存的中对应的区块
+// DelCacheBlock 删除缓存的中对应的区块
 func (chain *BlockChain) DelCacheBlock(height int64, hash []byte) {
 	//txHeight缓存先删除
 	chain.txHeightCache.Del(height)
@@ -638,7 +655,7 @@ func (chain *BlockChain) DelCacheBlock(height int64, hash []byte) {
 	chain.blockStore.RemoveActiveBlock(string(hash))
 }
 
-//initAllowPackHeight 根据配置修改LowAllowPackHeight和值HighAllowPackHeight
+// initAllowPackHeight 根据配置修改LowAllowPackHeight和值HighAllowPackHeight
 func initAllowPackHeight(mcfg *types.BlockChain) {
 	if mcfg.HighAllowPackHeight > 0 && mcfg.LowAllowPackHeight > 0 {
 		if mcfg.HighAllowPackHeight+mcfg.LowAllowPackHeight > types.MaxAllowPackInterval {

@@ -9,11 +9,13 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/33cn/chain33/queue"
+	rpcclient "github.com/33cn/chain33/rpc/client"
+
 	"github.com/stretchr/testify/require"
 
 	"encoding/hex"
 
-	"github.com/33cn/chain33/account"
 	"github.com/33cn/chain33/client"
 	"github.com/33cn/chain33/client/mocks"
 	"github.com/33cn/chain33/common"
@@ -376,20 +378,20 @@ func TestDecodeLogModifyConfig(t *testing.T) {
 
 func newTestChain33(api client.QueueProtocolAPI) *Chain33 {
 	types.AssertConfig(api)
-	return &Chain33{
-		cli: channelClient{
-			QueueProtocolAPI: api,
-			accountdb:        account.NewCoinsAccount(api.GetConfig()),
-		},
-	}
+	obj := &Chain33{}
+	q := queue.New("test")
+	q.SetConfig(api.GetConfig())
+	obj.cli = rpcclient.ChannelClient{}
+	obj.cli.Init(q.Client(), api)
+
+	return obj
+
 }
 
 func TestChain33_CreateRawTransaction(t *testing.T) {
 	api := new(mocks.QueueProtocolAPI)
-	// var result interface{}
-	// api.On("CreateRawTransaction", nil, &result).Return()
 	cfg := types.NewChain33Config(types.GetDefaultCfgstring())
-	api.On("GetConfig", mock.Anything).Return(cfg)
+	api.On("GetConfig", mock.Anything).Return(cfg, nil)
 	testChain33 := newTestChain33(api)
 	var testResult interface{}
 	err := testChain33.CreateRawTransaction(nil, &testResult)
@@ -460,7 +462,7 @@ func TestChain33_CreateTxGroup(t *testing.T) {
 	}
 	err = testChain33.CreateRawTxGroup(txs, &testResult)
 	assert.Nil(t, err)
-	tx, err := decodeTx(testResult.(string))
+	tx, err := rpcclient.DecodeTx(testResult.(string))
 	assert.Nil(t, err)
 	tg, err := tx.GetTxGroup()
 	assert.Nil(t, err)
@@ -468,7 +470,7 @@ func TestChain33_CreateTxGroup(t *testing.T) {
 		t.Error("Test createtxgroup failed")
 		return
 	}
-	err = tx.Check(cfg, 0, cfg.GetMinTxFeeRate(), cfg.GetMaxTxFee())
+	err = tx.Check(cfg, 0, cfg.GetMinTxFeeRate(), cfg.GetMaxTxFee(0))
 	assert.Nil(t, err)
 }
 
@@ -493,6 +495,30 @@ func TestChain33_SendTransaction(t *testing.T) {
 	assert.NotNil(t, err)
 
 	mock.AssertExpectationsForObjects(t, api)
+}
+
+func TestChain33_SendTransactions(t *testing.T) {
+
+	api := new(mocks.QueueProtocolAPI)
+	cfg := types.NewChain33Config(types.GetDefaultCfgstring())
+	api.On("GetConfig", mock.Anything).Return(cfg)
+
+	api.On("SendTx", mock.Anything).Return(&types.Reply{
+		IsOk: true,
+		Msg:  []byte("test"),
+	}, nil)
+	testChain33 := newTestChain33(api)
+	var testResult interface{}
+	txCount := 10
+	data := rpctypes.ReqStrings{
+		Datas: make([]string, txCount),
+	}
+	err := testChain33.SendTransactions(data, &testResult)
+	require.Nil(t, err)
+	reply, ok := testResult.(rpctypes.ReplyHashes)
+	require.True(t, ok)
+	require.Equal(t, txCount, len(reply.Hashes))
+	require.Equal(t, common.ToHex([]byte("test")), reply.Hashes[0])
 }
 
 func TestChain33_SendTransactionSync(t *testing.T) {
@@ -644,7 +670,7 @@ func TestChain33_GetTxByAddr(t *testing.T) {
 	api.On("GetTransactionByAddr", mock.Anything).Return(&types.ReplyTxInfos{TxInfos: []*types.ReplyTxInfo{{}}}, nil)
 	var testResult interface{}
 	data := types.ReqAddr{}
-	err := testChain33.GetTxByAddr(data, &testResult)
+	err := testChain33.GetTxByAddr(&data, &testResult)
 	t.Log(err)
 	assert.NotNil(t, testResult)
 	assert.NoError(t, err)
@@ -727,7 +753,7 @@ func TestChain33_NewAccount(t *testing.T) {
 	api.On("ExecWalletFunc", "wallet", "NewAccount", &types.ReqNewAccount{}).Return(nil, errors.New("error value"))
 
 	var testResult interface{}
-	err := testChain33.NewAccount(types.ReqNewAccount{}, &testResult)
+	err := testChain33.NewAccount(&types.ReqNewAccount{}, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -743,7 +769,7 @@ func TestChain33_GetAccount(t *testing.T) {
 	api.On("ExecWalletFunc", "wallet", "WalletGetAccount", &types.ReqGetAccount{}).Return(nil, errors.New("error value"))
 
 	var testResult interface{}
-	err := testChain33.GetAccount(types.ReqGetAccount{}, &testResult)
+	err := testChain33.GetAccount(&types.ReqGetAccount{}, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -779,7 +805,7 @@ func TestChain33_ImportPrivkey(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.ReqWalletImportPrivkey{}
-	err := testChain33.ImportPrivkey(actual, &testResult)
+	err := testChain33.ImportPrivkey(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -802,7 +828,7 @@ func TestChain33_SendToAddress(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.ReqWalletSendToAddress{}
-	err := testChain33.SendToAddress(actual, &testResult)
+	err := testChain33.SendToAddress(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -821,7 +847,7 @@ func TestChain33_SetTxFee(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.ReqWalletSetFee{}
-	err := testChain33.SetTxFee(actual, &testResult)
+	err := testChain33.SetTxFee(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -840,7 +866,7 @@ func TestChain33_SetLabl(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.ReqWalletSetLabel{}
-	err := testChain33.SetLabl(actual, &testResult)
+	err := testChain33.SetLabl(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -859,7 +885,7 @@ func TestChain33_MergeBalance(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.ReqWalletMergeBalance{}
-	err := testChain33.MergeBalance(actual, &testResult)
+	err := testChain33.MergeBalance(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -878,7 +904,7 @@ func TestChain33_SetPasswd(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.ReqWalletSetPasswd{}
-	err := testChain33.SetPasswd(actual, &testResult)
+	err := testChain33.SetPasswd(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -897,7 +923,7 @@ func TestChain33_Lock(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.ReqNil{}
-	err := testChain33.Lock(actual, &testResult)
+	err := testChain33.Lock(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -916,7 +942,7 @@ func TestChain33_UnLock(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.WalletUnLock{}
-	err := testChain33.UnLock(actual, &testResult)
+	err := testChain33.UnLock(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -934,7 +960,7 @@ func TestChain33_GetPeerInfo(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.P2PGetPeerReq{}
-	err := testChain33.GetPeerInfo(actual, &testResult)
+	err := testChain33.GetPeerInfo(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -957,7 +983,7 @@ func TestChain33_GetPeerInfoOk(t *testing.T) {
 	api.On("PeerInfo", mock.Anything).Return(&peerlist, nil)
 	var testResult interface{}
 	var in types.P2PGetPeerReq
-	_ = testChain33.GetPeerInfo(in, &testResult)
+	_ = testChain33.GetPeerInfo(&in, &testResult)
 	assert.Equal(t, testResult.(*rpctypes.PeerList).Peers[0].Addr, peerlist.Peers[0].Addr)
 }
 
@@ -972,7 +998,7 @@ func TestChain33_GetHeaders(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.ReqBlocks{}
-	err := testChain33.GetHeaders(actual, &testResult)
+	err := testChain33.GetHeaders(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -997,7 +1023,7 @@ func TestChain33_GetHeadersOk(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.ReqBlocks{}
-	err := testChain33.GetHeaders(actual, &testResult)
+	err := testChain33.GetHeaders(&actual, &testResult)
 	assert.Nil(t, err)
 	assert.Equal(t, testResult.(*rpctypes.Headers).Items[0].TxCount, header.TxCount)
 
@@ -1014,7 +1040,7 @@ func TestChain33_GetLastMemPool(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.ReqNil{}
-	err := testChain33.GetLastMemPool(actual, &testResult)
+	err := testChain33.GetLastMemPool(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -1032,7 +1058,7 @@ func TestChain33_GetProperFee(t *testing.T) {
 	api.On("GetProperFee", &expected).Return(nil, errors.New("error value"))
 
 	var testResult interface{}
-	err := testChain33.GetProperFee(expected, &testResult)
+	err := testChain33.GetProperFee(&expected, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -1097,7 +1123,7 @@ func TestChain33_GetAddrOverview(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.ReqAddr{}
-	err := testChain33.GetAddrOverview(actual, &testResult)
+	err := testChain33.GetAddrOverview(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -1116,7 +1142,7 @@ func TestChain33_GetBlockHash(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.ReqInt{}
-	err := testChain33.GetBlockHash(actual, &testResult)
+	err := testChain33.GetBlockHash(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -1135,7 +1161,7 @@ func TestChain33_GenSeed(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.GenSeedLang{}
-	err := testChain33.GenSeed(actual, &testResult)
+	err := testChain33.GenSeed(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -1154,7 +1180,7 @@ func TestChain33_SaveSeed(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.SaveSeedByPw{}
-	err := testChain33.SaveSeed(actual, &testResult)
+	err := testChain33.SaveSeed(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -1173,7 +1199,7 @@ func TestChain33_GetSeed(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.GetSeedByPw{}
-	err := testChain33.GetSeed(actual, &testResult)
+	err := testChain33.GetSeed(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -1192,7 +1218,7 @@ func TestChain33_GetWalletStatus(t *testing.T) {
 
 	var testResult interface{}
 	actual := types.ReqNil{}
-	err := testChain33.GetWalletStatus(actual, &testResult)
+	err := testChain33.GetWalletStatus(&actual, &testResult)
 	t.Log(err)
 	assert.Equal(t, nil, testResult)
 	assert.NotNil(t, err)
@@ -1205,7 +1231,7 @@ func TestChain33_GetWalletStatus(t *testing.T) {
 	}
 
 	api.On("ExecWalletFunc", "wallet", "GetWalletStatus", &expected).Return(&expect, nil).Once()
-	err = testChain33.GetWalletStatus(actual, &testResult)
+	err = testChain33.GetWalletStatus(&actual, &testResult)
 	t.Log(err)
 	assert.Nil(t, err)
 	status, ok := testResult.(*rpctypes.WalletStatus)
@@ -1378,24 +1404,24 @@ func TestChain33_GetBalance(t *testing.T) {
 
 	var addrs = []string{"1Jn2qu84Z1SUUosWjySggBS9pKWdAP3tZt"}
 	cases := []struct {
-		In types.ReqBalance
+		In *types.ReqBalance
 	}{
-		{In: types.ReqBalance{
+		{In: &types.ReqBalance{
 			Execer:    cfg.ExecName("coins"),
 			Addresses: addrs,
 		}},
-		{In: types.ReqBalance{
+		{In: &types.ReqBalance{
 			Execer:    cfg.ExecName("ticket"),
 			Addresses: addrs,
 		}},
 
-		{In: types.ReqBalance{
+		{In: &types.ReqBalance{
 			AssetSymbol: "bty",
 			AssetExec:   "coins",
 			Execer:      cfg.ExecName("ticket"),
 			Addresses:   addrs,
 		}},
-		{In: types.ReqBalance{
+		{In: &types.ReqBalance{
 			AssetSymbol: "bty",
 			AssetExec:   "coins",
 			Execer:      cfg.ExecName("coins"),
@@ -1434,7 +1460,7 @@ func TestChain33_GetBalance(t *testing.T) {
 		Addresses: addrs1,
 	}
 
-	err := client.GetBalance(input, &data1)
+	err := client.GetBalance(&input, &data1)
 	assert.Equal(t, err, types.ErrInvalidAddress)
 
 	//测试多重签名地址不合法返回ErrInvalidAddress
@@ -1444,7 +1470,7 @@ func TestChain33_GetBalance(t *testing.T) {
 		Addresses: addrs2,
 	}
 
-	err = client.GetBalance(input, &data1)
+	err = client.GetBalance(&input, &data1)
 	assert.Equal(t, err, types.ErrInvalidAddress)
 
 	//测试多重签名地址合法
@@ -1454,7 +1480,7 @@ func TestChain33_GetBalance(t *testing.T) {
 		Addresses: addrs3,
 	}
 
-	err = client.GetBalance(input, &data1)
+	err = client.GetBalance(&input, &data1)
 	assert.Nil(t, err)
 
 }
@@ -1512,7 +1538,7 @@ func TestChain33_DumpPrivkey(t *testing.T) {
 	client := newTestChain33(api)
 	var testResult interface{}
 	api.On("ExecWalletFunc", "wallet", "DumpPrivkey", mock.Anything).Return(nil, nil)
-	err := client.DumpPrivkey(types.ReqString{}, &testResult)
+	err := client.DumpPrivkey(&types.ReqString{}, &testResult)
 	assert.NoError(t, err)
 }
 
@@ -1523,7 +1549,7 @@ func TestChain33_DumpPrivkeysFile(t *testing.T) {
 	client := newTestChain33(api)
 	var testResult interface{}
 	api.On("ExecWalletFunc", "wallet", "DumpPrivkeysFile", mock.Anything).Return(&types.Reply{}, nil)
-	err := client.DumpPrivkeysFile(types.ReqPrivkeysFile{}, &testResult)
+	err := client.DumpPrivkeysFile(&types.ReqPrivkeysFile{}, &testResult)
 	assert.NoError(t, err)
 }
 
@@ -1534,7 +1560,7 @@ func TestChain33_ImportPrivkeysFile(t *testing.T) {
 	client := newTestChain33(api)
 	var testResult interface{}
 	api.On("ExecWalletFunc", "wallet", "ImportPrivkeysFile", mock.Anything).Return(&types.Reply{}, nil)
-	err := client.ImportPrivkeysFile(types.ReqPrivkeysFile{}, &testResult)
+	err := client.ImportPrivkeysFile(&types.ReqPrivkeysFile{}, &testResult)
 	assert.NoError(t, err)
 }
 
@@ -1625,6 +1651,7 @@ func TestChain33_ConvertExectoAddr(t *testing.T) {
 	var testResult string
 	err := client.ConvertExectoAddr(rpctypes.ExecNameParm{ExecName: "coins"}, &testResult)
 	assert.NoError(t, err)
+	t.Log("result:", testResult)
 }
 
 func Test_fmtTxDetail(t *testing.T) {
@@ -1649,7 +1676,7 @@ func queryTotalFee(client *Chain33, req *types.LocalDBGet, t *testing.T) int64 {
 	var testResult interface{}
 	err := client.QueryTotalFee(req, &testResult)
 	assert.NoError(t, err)
-	fee, _ := testResult.(types.TotalFee)
+	fee, _ := testResult.(*types.TotalFee)
 	return fee.Fee
 }
 
@@ -1691,7 +1718,7 @@ func TestChain33_GetBlockBySeq(t *testing.T) {
 	client := newTestChain33(api)
 	api.On("GetBlockBySeq", mock.Anything).Return(&types.BlockSeq{Num: 12345, Seq: &types.BlockSequence{Type: 1, Hash: []byte("1111")}}, nil)
 	var testResult interface{}
-	err := client.GetBlockBySeq(types.Int64{Data: 11}, &testResult)
+	err := client.GetBlockBySeq(&types.Int64{Data: 11}, &testResult)
 	assert.Nil(t, err)
 
 }
@@ -1703,7 +1730,7 @@ func TestChain33_GetParaTxByTitle(t *testing.T) {
 	client := newTestChain33(api)
 	api.On("GetParaTxByTitle", mock.Anything).Return(&types.ParaTxDetails{Items: []*types.ParaTxDetail{}}, nil)
 	var testResult interface{}
-	err := client.GetParaTxByTitle(types.ReqParaTxByTitle{Start: 11, End: 11, Title: "2323"}, &testResult)
+	err := client.GetParaTxByTitle(&types.ReqParaTxByTitle{Start: 11, End: 11, Title: "2323"}, &testResult)
 	assert.Nil(t, err)
 }
 
@@ -1714,7 +1741,7 @@ func TestChain33_LoadParaTxByTitle(t *testing.T) {
 	client := newTestChain33(api)
 	api.On("LoadParaTxByTitle", mock.Anything).Return(&types.ReplyHeightByTitle{}, nil)
 	var testResult interface{}
-	err := client.LoadParaTxByTitle(types.ReqHeightByTitle{}, &testResult)
+	err := client.LoadParaTxByTitle(&types.ReqHeightByTitle{}, &testResult)
 	assert.Nil(t, err)
 }
 
@@ -1725,7 +1752,7 @@ func TestChain33_GetParaTxByHeight(t *testing.T) {
 	client := newTestChain33(api)
 	api.On("GetParaTxByHeight", mock.Anything).Return(&types.ParaTxDetails{}, nil)
 	var testResult interface{}
-	err := client.GetParaTxByHeight(types.ReqParaTxByHeight{}, &testResult)
+	err := client.GetParaTxByHeight(&types.ReqParaTxByHeight{}, &testResult)
 	assert.Nil(t, err)
 }
 
@@ -1788,14 +1815,18 @@ func TestChain33_ChainID(t *testing.T) {
 }
 
 func TestChain33_GetCryptoList(t *testing.T) {
-	cfg := types.NewChain33Config(types.GetDefaultCfgstring())
-	api := new(mocks.QueueProtocolAPI)
-	api.On("GetConfig", mock.Anything).Return(cfg)
-	client := newTestChain33(api)
+	chain33 := &Chain33{cli: rpcclient.ChannelClient{}}
 	var result interface{}
-	api.On("GetCryptoList").Return(nil)
-	err := client.GetCryptoList(&types.ReqNil{}, &result)
+	err := chain33.GetCryptoList(&types.ReqNil{}, &result)
 	assert.Nil(t, err)
+}
+
+func TestChain33_GetAddressDrivers(t *testing.T) {
+	chain33 := &Chain33{cli: rpcclient.ChannelClient{}}
+	var result interface{}
+	err := chain33.GetAddressDrivers(&types.ReqNil{}, &result)
+	assert.Nil(t, err)
+	assert.True(t, len(result.(*types.AddressDrivers).GetDrivers()) > 0)
 }
 
 func TestChain33_SendDelayTransaction(t *testing.T) {
@@ -1817,13 +1848,137 @@ func TestChain33_SendDelayTransaction(t *testing.T) {
 	require.Equal(t, common.ToHex(testData), result.(string))
 }
 
+func TestChain33_WalletRecoverScript(t *testing.T) {
+
+	chain33 := &Chain33{cli: rpcclient.ChannelClient{}}
+	var result interface{}
+	err := chain33.GetWalletRecoverAddress(nil, &result)
+	require.Equal(t, types.ErrInvalidParam, err)
+	err = chain33.SignWalletRecoverTx(nil, &result)
+	require.Equal(t, types.ErrInvalidParam, err)
+}
+
 func TestChain33_GetChainConfig(t *testing.T) {
 	cfg := types.NewChain33Config(types.GetDefaultCfgstring())
 	api := new(mocks.QueueProtocolAPI)
 	api.On("GetConfig", mock.Anything).Return(cfg)
+	api.On("GetLastHeader", mock.Anything).Return(&types.Header{Height: 0}, nil)
 	client := newTestChain33(api)
 	var result interface{}
 	api.On("GetChainConfig").Return(nil)
+
 	err := client.GetChainConfig(&types.ReqNil{}, &result)
 	assert.Nil(t, err)
+}
+
+func TestChain33_AddBlacklist(t *testing.T) {
+	cfg := types.NewChain33Config(types.GetDefaultCfgstring())
+	api := new(mocks.QueueProtocolAPI)
+	api.On("GetConfig", mock.Anything).Return(cfg)
+
+	testChain33 := newTestChain33(api)
+	var peer types.BlackPeer
+	peer.PeerAddr = "192.168.0.31:13802"
+	peer.Lifetime = "1min"
+	peer.PeerName = "16Uiu2HAm2HS2VPChZsfAk3yKwfKncpCFAW9WT2L4UQQGtTtUEk8k"
+
+	expected := &types.Reply{IsOk: true, Msg: []byte("success")}
+	api.On("AddBlacklist", mock.Anything).Return(expected, nil)
+
+	var testResult interface{}
+	err := testChain33.AddBlacklist(&peer, &testResult)
+	assert.Nil(t, err)
+	reply, ok := testResult.(*rpctypes.Reply)
+	assert.True(t, ok)
+	assert.Equal(t, reply.Msg, "success")
+
+	peer.PeerAddr = "192.168.0.312222"
+	peer.Lifetime = "1hour"
+	expected.IsOk = false
+	expected.Msg = []byte("ip format err")
+	err = testChain33.AddBlacklist(&peer, &testResult)
+	assert.Nil(t, err)
+	reply, ok = testResult.(*rpctypes.Reply)
+	assert.True(t, ok)
+	assert.Equal(t, reply.Msg, "ip format err")
+}
+
+func TestChain33_DelBlacklist(t *testing.T) {
+	cfg := types.NewChain33Config(types.GetDefaultCfgstring())
+	api := new(mocks.QueueProtocolAPI)
+	api.On("GetConfig", mock.Anything).Return(cfg)
+
+	testChain33 := newTestChain33(api)
+	var peer types.BlackPeer
+	peer.PeerName = "1222234serwer23423e2334123421"
+	peer.Lifetime = "1min"
+
+	expected := &types.Reply{IsOk: false, Msg: []byte("no this peerName")}
+	api.On("DelBlacklist", mock.Anything).Return(expected, nil)
+
+	var testResult interface{}
+	err := testChain33.DelBlacklist(&peer, &testResult)
+	assert.Nil(t, err)
+	reply, ok := testResult.(*rpctypes.Reply)
+	assert.True(t, ok)
+	assert.Equal(t, reply.Msg, "no this peerName")
+
+}
+
+func TestChain33_ShowBlacklist(t *testing.T) {
+	cfg := types.NewChain33Config(types.GetDefaultCfgstring())
+	api := new(mocks.QueueProtocolAPI)
+	api.On("GetConfig", mock.Anything).Return(cfg)
+	expected := &types.Blacklist{}
+	api.On("ShowBlacklist", mock.Anything).Return(expected, nil)
+	testChain33 := newTestChain33(api)
+	var testResult interface{}
+	err := testChain33.ShowBlacklist(&types.ReqNil{}, &testResult)
+	assert.Nil(t, err)
+	_, ok := testResult.([]*types.BlackInfo)
+	assert.True(t, ok)
+
+}
+
+func TestChain33_DialPeer(t *testing.T) {
+	cfg := types.NewChain33Config(types.GetDefaultCfgstring())
+	api := new(mocks.QueueProtocolAPI)
+	api.On("GetConfig", mock.Anything).Return(cfg)
+	expected := &types.Reply{}
+	api.On("DialPeer", mock.Anything).Return(expected, nil)
+	testChain33 := newTestChain33(api)
+	var testResult interface{}
+	err := testChain33.DialPeer(&types.SetPeer{}, &testResult)
+	assert.Nil(t, err)
+	_, ok := testResult.(*rpctypes.Reply)
+	assert.True(t, ok)
+}
+
+func TestChain33_ClosePeer(t *testing.T) {
+	cfg := types.NewChain33Config(types.GetDefaultCfgstring())
+	api := new(mocks.QueueProtocolAPI)
+	api.On("GetConfig", mock.Anything).Return(cfg)
+	expected := &types.Reply{}
+	api.On("ClosePeer", mock.Anything).Return(expected, nil)
+	testChain33 := newTestChain33(api)
+	var testResult interface{}
+	err := testChain33.ClosePeer(&types.SetPeer{}, &testResult)
+	assert.Nil(t, err)
+	_, ok := testResult.(*rpctypes.Reply)
+	assert.True(t, ok)
+}
+
+func TestChain33_GetFinalizedBlock(t *testing.T) {
+	cfg := types.NewChain33Config(types.GetDefaultCfgstring())
+	api := new(mocks.QueueProtocolAPI)
+	api.On("GetConfig", mock.Anything).Return(cfg)
+	api.On("GetFinalizedBlock", mock.Anything).Return(&types.SnowChoice{Height: 1}, nil)
+
+	chain33 := newTestChain33(api)
+	var testResult interface{}
+	err := chain33.GetFinalizedBlock(nil, &testResult)
+	require.Nil(t, err)
+	sc, ok := testResult.(*types.SnowChoice)
+	require.True(t, ok)
+	require.Equal(t, 1, int(sc.GetHeight()))
 }

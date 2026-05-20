@@ -12,6 +12,9 @@ import (
 	"strings"
 	"unicode"
 
+	"google.golang.org/protobuf/reflect/protoreflect"
+	"google.golang.org/protobuf/types/dynamicpb"
+
 	"github.com/33cn/chain33/common/address"
 	"github.com/golang/protobuf/proto"
 )
@@ -110,7 +113,7 @@ func CallExecNewTx(c *Chain33Config, execName, action string, param interface{})
 	return FormatTxEncode(c, execName, tx)
 }
 
-//CallCreateTransaction 创建一个交易
+// CallCreateTransaction 创建一个交易
 func CallCreateTransaction(execName, action string, param Message) (*Transaction, error) {
 	exec := LoadExecutorType(execName)
 	if exec == nil {
@@ -134,7 +137,7 @@ func CallCreateTx(c *Chain33Config, execName, action string, param Message) ([]b
 	return FormatTxEncode(c, execName, tx)
 }
 
-//CallCreateTxJSON create tx by json
+// CallCreateTxJSON create tx by json
 func CallCreateTxJSON(c *Chain33Config, execName, action string, param json.RawMessage) ([]byte, error) {
 	exec := LoadExecutorType(execName)
 	if exec == nil {
@@ -187,7 +190,7 @@ func FormatTx(c *Chain33Config, execName string, tx *Transaction) (*Transaction,
 	return tx, nil
 }
 
-//FormatTxExt 根据输入参数格式化tx
+// FormatTxExt 根据输入参数格式化tx
 func FormatTxExt(chainID int32, isPara bool, minFee int64, execName string, tx *Transaction) (*Transaction, error) {
 	//填写nonce,execer,to, fee 等信息, 后面会增加一个修改transaction的函数，会加上execer fee 等的修改
 	tx.Nonce = rand.Int63()
@@ -303,7 +306,6 @@ type ExecutorType interface {
 	IsFork(height int64, key string) bool
 	//actionType -> name map
 	GetTypeMap() map[string]int32
-	GetValueTypeMap() map[string]reflect.Type
 	//action function list map
 	GetFuncMap() map[string]reflect.Method
 	GetRPCFuncMap() map[string]reflect.Method
@@ -324,15 +326,18 @@ type execTypeGet interface {
 
 // ExecTypeBase  执行类型
 type ExecTypeBase struct {
-	child               ExecutorType
-	childValue          reflect.Value
-	actionFunList       map[string]reflect.Method
-	execFuncList        map[string]reflect.Method
-	actionListValueType map[string]reflect.Type
-	rpclist             map[string]reflect.Method
-	queryMap            map[string]reflect.Type
-	forks               *Forks
-	cfg                 *Chain33Config
+	child         ExecutorType
+	childValue    reflect.Value
+	actionFunList map[string]reflect.Method
+	execFuncList  map[string]reflect.Method
+	//actionListValueType    map[string]reflect.Type
+	rpclist                map[string]reflect.Method
+	queryMap               map[string]reflect.Type
+	forks                  *Forks
+	cfg                    *Chain33Config
+	actionMsgDescriptor    protoreflect.MessageDescriptor
+	fieldName              map[string]protoreflect.Name
+	actionFieldDescriptors protoreflect.FieldDescriptors
 }
 
 // GetChild  获取子执行器
@@ -345,8 +350,8 @@ func (base *ExecTypeBase) SetChild(child ExecutorType) {
 	base.child = child
 	base.childValue = reflect.ValueOf(child)
 	base.rpclist = ListMethod(child)
-	base.actionListValueType = make(map[string]reflect.Type)
 	base.actionFunList = make(map[string]reflect.Method)
+	base.fieldName = make(map[string]protoreflect.Name)
 	base.forks = child.GetForks()
 
 	action := child.GetPayload()
@@ -354,35 +359,25 @@ func (base *ExecTypeBase) SetChild(child ExecutorType) {
 		return
 	}
 	base.actionFunList = ListMethod(action)
-	if _, ok := base.actionFunList["XXX_OneofWrappers"]; !ok {
+	actionDescriptor := proto.MessageV2(action).ProtoReflect().Descriptor()
+	// 合约action不存在oneof类型, 不支持反射构造交易
+	if actionDescriptor.Oneofs().Len() <= 0 {
 		return
 	}
-	retval := base.actionFunList["XXX_OneofWrappers"].Func.Call([]reflect.Value{reflect.ValueOf(action)})
-	if len(retval) != 1 {
-		panic("err XXX_OneofWrappers")
-	}
-	list := ListType(retval[0].Interface().([]interface{}))
+	base.actionMsgDescriptor = actionDescriptor
+	base.actionFieldDescriptors = actionDescriptor.Fields()
 
-	for k, v := range list {
-		data := strings.Split(k, "_")
-		if len(data) != 2 {
-			panic("name create " + k)
-		}
-		base.actionListValueType["Value_"+data[1]] = v
-		field := v.Field(0)
-		base.actionListValueType[field.Name] = field.Type.Elem()
-		_, ok := v.FieldByName(data[1])
-		if !ok {
-			panic("no filed " + k)
-		}
+	// field名称是字段tag名称
+	for i := 0; i < base.actionFieldDescriptors.Len(); i++ {
+		field := base.actionFieldDescriptors.Get(i)
+		base.setActionFieldName(field.Name())
 	}
+
 	//check type map is all in value type list
 	typelist := base.child.GetTypeMap()
 	for k := range typelist {
-		if _, ok := base.actionListValueType[k]; !ok {
-			panic("value type not found " + k)
-		}
-		if _, ok := base.actionListValueType["Value_"+k]; !ok {
+		fieldName := base.getActionFieldName(k)
+		if base.actionFieldDescriptors.ByName(fieldName) == nil {
 			panic("value type not found " + k)
 		}
 	}
@@ -437,12 +432,7 @@ func (base *ExecTypeBase) IsFork(height int64, key string) bool {
 	return base.forks.IsFork(height, key)
 }
 
-// GetValueTypeMap  获取执行函数
-func (base *ExecTypeBase) GetValueTypeMap() map[string]reflect.Type {
-	return base.actionListValueType
-}
-
-//GetRealToAddr 用户看到的ToAddr
+// GetRealToAddr 用户看到的ToAddr
 func (base *ExecTypeBase) GetRealToAddr(tx *Transaction) string {
 	if !base.cfg.IsPara() {
 		return tx.To
@@ -459,7 +449,7 @@ func (base *ExecTypeBase) GetRealToAddr(tx *Transaction) string {
 	return tx.To
 }
 
-//三种assert的结构体,genesis 排除
+// 三种assert的结构体,genesis 排除
 func getTo(payload interface{}) (string, bool) {
 	if ato, ok := payload.(*AssetsTransfer); ok {
 		return ato.GetTo(), true
@@ -473,7 +463,7 @@ func getTo(payload interface{}) (string, bool) {
 	return "", false
 }
 
-//IsAssetsTransfer 是否是资产转移相关的交易
+// IsAssetsTransfer 是否是资产转移相关的交易
 func IsAssetsTransfer(payload interface{}) bool {
 	if _, ok := payload.(*AssetsTransfer); ok {
 		return true
@@ -487,12 +477,12 @@ func IsAssetsTransfer(payload interface{}) bool {
 	return false
 }
 
-//Amounter 转账金额
+// Amounter 转账金额
 type Amounter interface {
 	GetAmount() int64
 }
 
-//Amount 获取tx交易中的转账金额
+// Amount 获取tx交易中的转账金额
 func (base *ExecTypeBase) Amount(tx *Transaction) (int64, error) {
 	_, v, err := base.child.DecodePayloadValue(tx)
 	if err != nil {
@@ -506,17 +496,17 @@ func (base *ExecTypeBase) Amount(tx *Transaction) (int64, error) {
 	return 0, nil
 }
 
-//GetViewFromToAddr 用户看到的FromAddr
+// GetViewFromToAddr 用户看到的FromAddr
 func (base *ExecTypeBase) GetViewFromToAddr(tx *Transaction) (string, string) {
 	return tx.From(), tx.To
 }
 
-//GetFuncMap 获取函数列表
+// GetFuncMap 获取函数列表
 func (base *ExecTypeBase) GetFuncMap() map[string]reflect.Method {
 	return base.actionFunList
 }
 
-//DecodePayload 解析tx交易中的payload
+// DecodePayload 解析tx交易中的payload
 func (base *ExecTypeBase) DecodePayload(tx *Transaction) (Message, error) {
 	if base.child == nil {
 		return nil, ErrActionNotSupport
@@ -532,7 +522,7 @@ func (base *ExecTypeBase) DecodePayload(tx *Transaction) (Message, error) {
 	return payload, nil
 }
 
-//DecodePayloadValue 解析tx交易中的payload具体Value值
+// DecodePayloadValue 解析tx交易中的payload具体Value值
 func (base *ExecTypeBase) DecodePayloadValue(tx *Transaction) (string, reflect.Value, error) {
 	name, value, err := base.decodePayloadValue(tx)
 	return name, value, err
@@ -544,7 +534,8 @@ func (base *ExecTypeBase) decodePayloadValue(tx *Transaction) (string, reflect.V
 	}
 	action, err := base.child.DecodePayload(tx)
 	if err != nil || action == nil {
-		tlog.Error("DecodePayload", "err", err, "exec", string(tx.Execer))
+		// 目前存证交易会解析失败, 这个错误不会影响
+		tlog.Debug("DecodePayload", "err", err, "exec", string(tx.Execer))
 		return "", nilValue, err
 	}
 	name, ty, val, err := GetActionValue(action, base.child.GetFuncMap())
@@ -560,7 +551,7 @@ func (base *ExecTypeBase) decodePayloadValue(tx *Transaction) (string, reflect.V
 	return name, val, nil
 }
 
-//ActionName 获取交易中payload的action name
+// ActionName 获取交易中payload的action name
 func (base *ExecTypeBase) ActionName(tx *Transaction) string {
 	payload, err := base.child.DecodePayload(tx)
 	if err != nil {
@@ -590,7 +581,7 @@ func lowcaseFirst(v string) string {
 	return v
 }
 
-//CreateQuery Query接口查询
+// CreateQuery Query接口查询
 func (base *ExecTypeBase) CreateQuery(funcname string, message json.RawMessage) (Message, error) {
 	if _, ok := base.queryMap[funcname]; !ok {
 		return nil, ErrActionNotSupport
@@ -612,7 +603,7 @@ func (base *ExecTypeBase) CreateQuery(funcname string, message json.RawMessage) 
 	return nil, ErrActionNotSupport
 }
 
-//QueryToJSON 转换成json格式
+// QueryToJSON 转换成json格式
 func (base *ExecTypeBase) QueryToJSON(funcname string, message Message) ([]byte, error) {
 	if _, ok := base.queryMap[funcname]; !ok {
 		return nil, ErrActionNotSupport
@@ -655,7 +646,7 @@ func (base *ExecTypeBase) callRPC(method reflect.Method, action string, msg inte
 	return tx, err
 }
 
-//AssertCreate 构造assets资产交易
+// AssertCreate 构造assets资产交易
 func (base *ExecTypeBase) AssertCreate(c *CreateTx) (*Transaction, error) {
 	if c.ExecName != "" && !IsAllowExecName([]byte(c.ExecName), []byte(c.ExecName)) {
 		tlog.Error("CreateTx", "Error", ErrExecNameNotMatch)
@@ -678,7 +669,7 @@ func (base *ExecTypeBase) AssertCreate(c *CreateTx) (*Transaction, error) {
 	return base.child.CreateTransaction("Transfer", v)
 }
 
-//Create 构造tx交易
+// Create 构造tx交易
 func (base *ExecTypeBase) Create(action string, msg Message) (*Transaction, error) {
 	//先判断 FuncList 中有没有符合要求的函数 RPC_{action}
 	if msg == nil {
@@ -691,43 +682,33 @@ func (base *ExecTypeBase) Create(action string, msg Message) (*Transaction, erro
 	if method, ok := funclist["RPC_"+action]; ok {
 		return base.callRPC(method, action, msg)
 	}
-	if _, ok := msg.(Message); !ok {
-		return nil, ErrInvalidParam
-	}
+
 	typemap := base.child.GetTypeMap()
-	if _, ok := typemap[action]; ok {
-		ty1 := base.actionListValueType[action]
-		ty2 := reflect.TypeOf(msg).Elem()
-		if ty1 != ty2 {
+	fieldName := base.getActionFieldName(action)
+	if _, ok := typemap[action]; ok && fieldName != "" {
+		fieldDes := base.actionFieldDescriptors.ByName(fieldName)
+		// 判断msg结构名称是否一致
+		if fieldDes.Message().FullName() != proto.MessageV2(msg).ProtoReflect().Descriptor().FullName() {
 			return nil, ErrInvalidParam
 		}
-		return base.CreateTransaction(action, msg.(Message))
+		return base.CreateTransaction(action, msg)
 	}
 	tlog.Error(action + " ErrActionNotSupport")
 	return nil, ErrActionNotSupport
 }
 
-//GetAction 获取action
+// GetAction 获取action
 func (base *ExecTypeBase) GetAction(action string) (Message, error) {
 	typemap := base.child.GetTypeMap()
-	if _, ok := typemap[action]; ok {
-		tyvalue := reflect.New(base.actionListValueType[action])
-		if !tyvalue.CanInterface() {
-			tlog.Error(action + " tyvalue.CanInterface error")
-			return nil, ErrActionNotSupport
-		}
-		data, ok := tyvalue.Interface().(Message)
-		if !ok {
-			tlog.Error(action + " tyvalue is not Message")
-			return nil, ErrActionNotSupport
-		}
-		return data, nil
+	fieldName := base.getActionFieldName(action)
+	if _, ok := typemap[action]; ok && fieldName != "" {
+		return dynamicpb.NewMessage(base.actionFieldDescriptors.ByName(fieldName).Message()), nil
 	}
 	tlog.Error(action + " ErrActionNotSupport")
 	return nil, ErrActionNotSupport
 }
 
-//CreateTx 通过json rpc 创建交易
+// CreateTx 通过json rpc 创建交易
 func (base *ExecTypeBase) CreateTx(action string, msg json.RawMessage) (*Transaction, error) {
 	data, err := base.GetAction(action)
 	if err != nil {
@@ -746,46 +727,44 @@ func (base *ExecTypeBase) CreateTx(action string, msg json.RawMessage) (*Transac
 	return base.CreateTransaction(action, data)
 }
 
-//CreateTransaction 构造Transaction
+func (base *ExecTypeBase) getActionFieldName(action string) protoreflect.Name {
+	return base.fieldName[strings.ToLower(action)]
+}
+
+func (base *ExecTypeBase) setActionFieldName(name protoreflect.Name) {
+	base.fieldName[strings.ToLower(string(name))] = name
+
+}
+
+// CreateTransaction 构造Transaction
 func (base *ExecTypeBase) CreateTransaction(action string, data Message) (tx *Transaction, err error) {
 	defer func() {
 		if e := recover(); e != nil {
 			err = ErrActionNotSupport
 		}
 	}()
-	value := base.child.GetPayload()
-	v := reflect.New(base.actionListValueType["Value_"+action])
-	vn := reflect.Indirect(v)
-	if vn.Kind() != reflect.Struct {
-		tlog.Error("CreateTransaction vn not struct kind", "exectutor", base.child.GetName(), "action", action)
+	if base.actionFieldDescriptors == nil {
 		return nil, ErrActionNotSupport
 	}
-	field := vn.FieldByName(action)
-	if !field.IsValid() || !field.CanSet() {
-		tlog.Error("CreateTransaction vn filed can't set", "exectutor", base.child.GetName(), "action", action)
-		return nil, ErrActionNotSupport
+	// 兼容protobuf不同版本msg, 统一使用反射类型
+	if _, ok := data.(*dynamicpb.Message); !ok {
+		fieldName := base.getActionFieldName(action)
+		msg := dynamicpb.NewMessage(base.actionFieldDescriptors.ByName(fieldName).Message())
+		proto.Merge(msg, data)
+		data = msg
 	}
-	field.Set(reflect.ValueOf(data))
-	value2 := reflect.Indirect(reflect.ValueOf(value))
-	if value2.Kind() != reflect.Struct {
-		tlog.Error("CreateTransaction value2 not struct kind", "exectutor", base.child.GetName(), "action", action)
-		return nil, ErrActionNotSupport
-	}
-	field = value2.FieldByName("Value")
-	if !field.IsValid() || !field.CanSet() {
-		tlog.Error("CreateTransaction value filed can't set", "exectutor", base.child.GetName(), "action", action)
-		return nil, ErrActionNotSupport
-	}
-	field.Set(v)
 
-	field = value2.FieldByName("Ty")
-	if !field.IsValid() || !field.CanSet() {
-		tlog.Error("CreateTransaction ty filed can't set", "exectutor", base.child.GetName(), "action", action)
+	value := dynamicpb.NewMessage(base.actionMsgDescriptor)
+	fieldName := base.getActionFieldName(action)
+	value.Set(base.actionFieldDescriptors.ByName(fieldName), protoreflect.ValueOf(data))
+
+	tyField := base.actionFieldDescriptors.ByName(base.getActionFieldName("ty"))
+	if tyField == nil {
+		tlog.Error("CreateTransaction ty filed not exist", "exectutor", base.child.GetName(), "action", action)
 		return nil, ErrActionNotSupport
 	}
-	tymap := base.child.GetTypeMap()
-	if tyid, ok := tymap[action]; ok {
-		field.Set(reflect.ValueOf(tyid))
+	if ty, ok := base.child.GetTypeMap()[action]; ok {
+		value.Set(tyField, protoreflect.ValueOfInt32(ty))
 		tx := &Transaction{
 			Payload: Encode(value),
 		}
@@ -819,12 +798,12 @@ func (base *ExecTypeBase) GetAssets(tx *Transaction) ([]*Asset, error) {
 	return []*Asset{asset}, nil
 }
 
-//GetConfig ...
+// GetConfig ...
 func (base *ExecTypeBase) GetConfig() *Chain33Config {
 	return base.cfg
 }
 
-//SetConfig ...
+// SetConfig ...
 func (base *ExecTypeBase) SetConfig(cfg *Chain33Config) {
 	base.cfg = cfg
 }

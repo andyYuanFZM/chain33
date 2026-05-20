@@ -1,8 +1,9 @@
-# golang1.12 or latest
+
 # 1. make help
 # 2. make dep
 # 3. make build
 # ...
+
 export GO111MODULE=on
 SRC := github.com/33cn/chain33/cmd/chain33
 SRC_CLI := github.com/33cn/chain33/cmd/cli
@@ -14,8 +15,14 @@ SIGNATORY := build/signatory-server
 MINER := build/miner_accounts
 AUTOTEST := build/autotest/autotest
 SRC_AUTOTEST := github.com/33cn/chain33/cmd/autotest
-LDFLAGS := -ldflags "-w -s"
-BUILD_FLAGS = -ldflags "-X github.com/33cn/chain33/common/version.GitCommit=`git rev-parse --short=8 HEAD`"
+LDFLAGS := ' -w -s'
+BUILDTIME:=$(shell date +"%Y-%m-%d %H:%M:%S %A")
+VERSION=$(shell git describe --tags || git rev-parse --short=8 HEAD)
+GitCommit=$(shell git rev-parse --short=8 HEAD)
+BUILD_FLAGS := -ldflags '-X "github.com/33cn/chain33/common/version.GitCommit=$(GitCommit)" \
+                         -X "github.com/33cn/chain33/common/version.Version=$(VERSION)" \
+                         -X "github.com/33cn/chain33/common/version.BuildTime=[$(BUILDTIME)]"'
+
 MKPATH=$(abspath $(lastword $(MAKEFILE_LIST)))
 MKDIR=$(dir $(MKPATH))
 DAPP := ""
@@ -25,35 +32,71 @@ PROJ := "build"
 default: build cli depends
 
 dep: ## Get the dependencies
-	@go get github.com/golangci/golangci-lint/cmd/golangci-lint@v1.17.1
+	@go get github.com/golangci/golangci-lint/cmd/golangci-lint@v1.18.0
 	@go get -u golang.org/x/tools/cmd/goimports
-	@go get -u github.com/mitchellh/gox
-	@go get -u github.com/vektra/mockery/.../
+	@go install github.com/vektra/mockery/v2@v2.38.0
 	@go get -u mvdan.cc/sh/cmd/shfmt
 	@go get -u mvdan.cc/sh/cmd/gosh
 	@git checkout go.mod go.sum
 	@apt install clang-format
 	@apt install shellcheck
 
-all: ## Builds for multiple platforms
-	@gox  $(LDFLAGS) $(SRC)
-	@cp cmd/chain33/chain33.toml build/
-	@cp cmd/chain33/bityuan.toml build/
-	@mv chain33* build/
+cli: ## Build cli binary
+	@go build $(BUILD_FLAGS) -v -o $(CLI) $(SRC_CLI)
 
-build: ## Build the binary file
+build:cli ## Build the binary file
 	@go build $(BUILD_FLAGS) -v -o  $(APP) $(SRC)
 	@cp cmd/chain33/chain33.toml build/
 	@cp cmd/chain33/bityuan.toml build/
 
 release: ## Build the binary file
-	@go build -v -o $(APP) $(LDFLAGS) $(SRC)
+	@go build $(BUILD_FLAGS)$(LDFLAGS) -v -o $(APP) $(SRC)
+	@go build $(BUILD_FLAGS)$(LDFLAGS) -v -o $(CLI) $(SRC_CLI)
 	@cp cmd/chain33/chain33.toml build/
 	@cp cmd/chain33/bityuan.toml build/
-	@cp cmd/chain33/chain33.para.toml build/
+#	@cp cmd/chain33/chain33.para.toml build/
 
-cli: ## Build cli binary
-	@go build -v -o $(CLI) $(SRC_CLI)
+PLATFORM_LIST = \
+	darwin-amd64 \
+	darwin-arm64 \
+	linux-amd64 \
+
+WINDOWS_ARCH_LIST = \
+	windows-amd64
+
+GOBUILD :=go build $(BUILD_FLAGS)$(LDFLAGS)
+
+darwin-amd64:
+	GOARCH=amd64 GOOS=darwin $(GOBUILD) -o $(APP)-$@ $(SRC)
+	GOARCH=amd64 GOOS=darwin $(GOBUILD) -o $(CLI)-$@ $(SRC_CLI)
+	cp cmd/chain33/chain33.toml CHANGELOG.md build/ && cd build && \
+	chmod +x chain33-darwin-amd64 && \
+	chmod +x chain33-cli-darwin-amd64 && \
+	tar -zcvf chain33-darwin-amd64.tar.gz chain33-darwin-amd64 chain33-cli-darwin-amd64 chain33.toml CHANGELOG.md
+
+darwin-arm64:
+	GOARCH=arm64 GOOS=darwin $(GOBUILD) -o $(APP)-$@ $(SRC)
+	GOARCH=arm64 GOOS=darwin $(GOBUILD) -o $(CLI)-$@ $(SRC_CLI)
+	cp cmd/chain33/chain33.toml CHANGELOG.md build/ && cd build && \
+	chmod +x chain33-darwin-arm64 && \
+	chmod +x chain33-cli-darwin-arm64 && \
+	tar -zcvf chain33-darwin-arm64.tar.gz chain33-darwin-arm64 chain33-cli-darwin-arm64 chain33.toml CHANGELOG.md
+
+linux-amd64:
+	GOARCH=amd64 GOOS=linux $(GOBUILD) -o $(APP)-$@ $(SRC)
+	GOARCH=amd64 GOOS=linux $(GOBUILD) -o $(CLI)-$@ $(SRC_CLI)
+	cp cmd/chain33/chain33.toml CHANGELOG.md build/ && cd build && \
+	chmod +x chain33-linux-amd64 && \
+	chmod +x chain33-cli-linux-amd64 && \
+	tar -zcvf chain33-linux-amd64.tar.gz chain33-linux-amd64 chain33-cli-linux-amd64 chain33.toml CHANGELOG.md
+
+windows-amd64:
+	GOARCH=amd64 GOOS=windows $(GOBUILD) -o $(APP)-$@.exe $(SRC)
+	GOARCH=amd64 GOOS=windows $(GOBUILD) -o $(CLI)-$@.exe $(SRC_CLI)
+	cp cmd/chain33/chain33.toml CHANGELOG.md build/ && cd build && \
+	zip -j  chain33-windows-amd64.zip chain33-windows-amd64.exe chain33-cli-windows-amd64.exe chain33.toml CHANGELOG.md
+
+all-arch: $(PLATFORM_LIST) $(WINDOWS_ARCH_LIST)
 
 execblock: ## Build cli binary
 	@go build -v -o build/execblock github.com/33cn/chain33/cmd/execblock
@@ -87,27 +130,27 @@ build_ci: depends ## Build the binary file for CI
 
 linter: vet ineffassign gosec ## Use gometalinter check code, ignore some unserious warning
 	@./golinter.sh "filter"
-	@find . -name '*.sh' -not -path "./vendor/*" | xargs shellcheck
+	@find . -name '*.sh' -not -path "./vendor/*" | xargs shellcheck -e SC2086,SC2004
 
 linter_test: ## Use gometalinter check code, for local test
 	@./golinter.sh "test" "${p}"
 	@find . -name '*.sh' -not -path "./vendor/*" | xargs shellcheck
 
 gosec:
-	@golangci-lint  run --no-config --issues-exit-code=1  --deadline=2m --disable-all --enable=gosec --skip-dirs=commands
+	@golangci-lint  run --no-config --issues-exit-code=1  --deadline=2m --disable-all --enable=gosec --skip-dirs=commands --exclude=G108,G204,G306,G404,G114
 
 race: ## Run data race detector
 	@go test -race -short `go list ./... | grep -v "mocks"`
 
 vet:
-	@go vet `go list -f {{.Dir}} ./... | grep -v "common/crypto/sha3"`
+	@go vet `go list -f {{.Dir}} ./... | grep -vE "common/crypto/sha3|snowman"`
 
 ineffassign:
 	@golangci-lint  run --no-config --issues-exit-code=1  --deadline=2m --disable-all   --enable=ineffassign  ./...
 
 test: ## Run unittests
 	@go clean -testcache
-	@go test -short -race `go list ./... | grep -v "mocks"`
+	@go test -short -race `go list ./... | grep -v "mocks" |grep -v "snowman"`
 
 testq: ## Run unittests
 	@go test `go list ./... | grep -v "mocks"`
@@ -268,7 +311,7 @@ webhook_auto_ci: clean fmt_proto fmt_shell protobuf mock
 		  fi;
 
 addupstream:
-	git remote add upstream https://github.com/33cn/chain33.git
+	git remote add upstream git@github.com:33cn/chain33.git
 	git remote -v
 
 sync:

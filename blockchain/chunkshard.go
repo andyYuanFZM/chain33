@@ -122,7 +122,7 @@ func (chain *BlockChain) CheckDeleteBlockBody() {
 	//删除超过100个chunk则进行数据库压缩
 	if atomic.LoadInt64(&chain.deleteChunkCount) >= onceDelChunkNum {
 		now := time.Now()
-		start := []byte("CHAIN-body-body-d-" + fmt.Sprintf("%012d", chain.cfg.ChunkblockNum*(toDelete-atomic.LoadInt64(&chain.deleteChunkCount))))
+		start := []byte("CHAIN-body-body-d-")
 		limit := []byte("CHAIN-body-body-d-" + fmt.Sprintf("%012d", chain.cfg.ChunkblockNum*toDelete))
 		if err := chain.blockStore.db.CompactRange(start, limit); err != nil {
 			chainlog.Error("walkOverDeleteChunk", "CompactRange error", err)
@@ -167,6 +167,8 @@ func (chain *BlockChain) deleteBlockBody(height int64) (kvs []*types.KeyValue, e
 		chainlog.Error("deleteBlockBody delBlockBodyTable", "height", height, "error", err)
 		return nil, err
 	}
+	//删除区块的同时，删除这些区块的total difficulty记录
+	kvs = append(kvs, &types.KeyValue{Key: append(tdPrefix, hash...)})
 	return kvs, err
 }
 
@@ -325,7 +327,7 @@ func (chain *BlockChain) CalcSafetyChunkInfo(height int64) (chunkNum, start, end
 }
 
 func (chain *BlockChain) calcSafetyChunkHeight(height int64) int64 {
-	return height - MaxRollBlockNum - chain.cfg.ChunkblockNum
+	return height - MaxRollBlockNum - chain.cfg.ChunkblockNum - chain.cfg.ReservedBlockNum
 }
 
 // CalcChunkInfo 主要用于计算验证

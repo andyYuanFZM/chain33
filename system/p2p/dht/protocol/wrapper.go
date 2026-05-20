@@ -9,13 +9,15 @@ import (
 	"runtime"
 	"time"
 
+	"github.com/libp2p/go-libp2p/core"
+
 	"github.com/33cn/chain33/common/log/log15"
 	"github.com/33cn/chain33/queue"
 	types2 "github.com/33cn/chain33/system/p2p/dht/types"
 	"github.com/33cn/chain33/types"
-	"github.com/libp2p/go-libp2p-core/crypto"
-	"github.com/libp2p/go-libp2p-core/network"
-	protobufCodec "github.com/multiformats/go-multicodec/protobuf"
+	"github.com/libp2p/go-libp2p/core/crypto"
+	"github.com/libp2p/go-libp2p/core/network"
+	"github.com/libp2p/go-msgio"
 )
 
 var log = log15.New("module", "p2p.protocol")
@@ -24,10 +26,32 @@ func init() {
 	rand.Seed(time.Now().UnixNano())
 }
 
+const messageHeaderLen = 17
+
+var (
+	messageHeader = headerSafe([]byte("/protobuf/msgio"))
+)
+
 // ReadStream reads message from stream.
 func ReadStream(data types.Message, stream network.Stream) error {
-	decoder := protobufCodec.Multicodec(nil).Decoder(stream)
-	err := decoder.Decode(data)
+
+	// 兼容历史版本header数据,需要优先读取
+	var header [messageHeaderLen]byte
+	_, err := io.ReadFull(stream, header[:])
+	if err != nil || !bytes.Equal(header[:], messageHeader) {
+		log.Error("ReadStream", "pid", stream.Conn().RemotePeer().Pretty(), "protocolID", stream.Protocol(), "read header err", err)
+		return err
+	}
+
+	reader := msgio.NewReaderSize(stream, types.MaxBlockSize)
+	msg, err := reader.ReadMsg()
+	// 内部使用了内存池, 回收内存
+	defer reader.ReleaseMsg(msg)
+	if err != nil {
+		log.Error("ReadStream", "pid", stream.Conn().RemotePeer().Pretty(), "protocolID", stream.Protocol(), "read msg err", err)
+		return err
+	}
+	err = types.Decode(msg, data)
 	if err != nil {
 		log.Error("ReadStream", "pid", stream.Conn().RemotePeer().Pretty(), "protocolID", stream.Protocol(), "decode err", err)
 		return err
@@ -37,10 +61,17 @@ func ReadStream(data types.Message, stream network.Stream) error {
 
 // WriteStream writes message to stream.
 func WriteStream(data types.Message, stream network.Stream) error {
-	enc := protobufCodec.Multicodec(nil).Encoder(stream)
-	err := enc.Encode(data)
+
+	_, err := stream.Write(messageHeader)
 	if err != nil {
-		log.Error("WriteStream", "pid", stream.Conn().RemotePeer().Pretty(), "protocolID", stream.Protocol(), "encode err", err)
+		log.Error("WriteStream", "pid", stream.Conn().RemotePeer().Pretty(), "protocolID", stream.Protocol(), "write header err", err)
+		return err
+	}
+	msg := types.Encode(data)
+	writer := msgio.NewWriter(stream)
+	err = writer.WriteMsg(msg)
+	if err != nil {
+		log.Error("WriteStream", "pid", stream.Conn().RemotePeer().Pretty(), "protocolID", stream.Protocol(), "write msg err", err)
 		return err
 	}
 	return nil
@@ -51,15 +82,10 @@ func CloseStream(stream network.Stream) {
 	if stream == nil {
 		return
 	}
-	_ = stream.CloseWrite()
-	_ = stream.CloseRead()
-	go func() {
-		err := AwaitEOF(stream)
-		if err != nil {
-			//just log it because it dose not matter
-			log.Debug("CloseStream", "err", err, "protocol ID", stream.Protocol())
-		}
-	}()
+	err := stream.Close()
+	if err != nil {
+		log.Debug("CloseStream", "err", err, "protocol ID", stream.Protocol())
+	}
 }
 
 // AuthenticateMessage authenticates p2p message.
@@ -118,13 +144,16 @@ func ReadStreamAndAuthenticate(message types.Message, stream network.Stream) err
 }
 
 // signProtoMessage signs an outgoing p2p message payload.
-func signProtoMessage(message types.Message, stream network.Stream) ([]byte, error) {
-	privKey := stream.Conn().LocalPrivateKey()
-	return privKey.Sign(types.Encode(message))
+func signProtoMessage(message types.Message, pk crypto.PrivKey) ([]byte, error) {
+	if pk == nil {
+		log.Error("signProtoMessage", "err msg", "prikey is nil")
+		return nil, types.ErrInvalidParam
+	}
+	return pk.Sign(types.Encode(message))
 }
 
 // SignAndWriteStream signs the message before writing it to the stream.
-func SignAndWriteStream(message types.Message, stream network.Stream) error {
+func SignAndWriteStream(message types.Message, stream network.Stream, pk crypto.PrivKey) error {
 	switch t := message.(type) {
 	case *types.P2PRequest:
 		t.Headers = &types.P2PMessageHeaders{
@@ -132,7 +161,7 @@ func SignAndWriteStream(message types.Message, stream network.Stream) error {
 			Timestamp: time.Now().Unix(),
 			Id:        rand.Int63(),
 		}
-		sign, err := signProtoMessage(t, stream)
+		sign, err := signProtoMessage(t, pk)
 		if err != nil {
 			return err
 		}
@@ -143,7 +172,7 @@ func SignAndWriteStream(message types.Message, stream network.Stream) error {
 			Timestamp: time.Now().Unix(),
 			Id:        rand.Int63(),
 		}
-		sign, err := signProtoMessage(t, stream)
+		sign, err := signProtoMessage(t, pk)
 		if err != nil {
 			return err
 		}
@@ -245,7 +274,7 @@ func HandlerWithRW(f func(request *types.P2PRequest, response *types.P2PResponse
 }
 
 // HandlerWithAuthAndSign wraps HandlerWithRW with signing and authenticating.
-func HandlerWithAuthAndSign(f func(request *types.P2PRequest, response *types.P2PResponse) error) network.StreamHandler {
+func HandlerWithAuthAndSign(h core.Host, f func(request *types.P2PRequest, response *types.P2PResponse) error) network.StreamHandler {
 	return func(stream network.Stream) {
 		var req types.P2PRequest
 		if err := ReadStream(&req, stream); err != nil {
@@ -266,7 +295,7 @@ func HandlerWithAuthAndSign(f func(request *types.P2PRequest, response *types.P2
 			Timestamp: time.Now().Unix(),
 			Id:        rand.Int63(),
 		}
-		sign, err := signProtoMessage(&res, stream)
+		sign, err := signProtoMessage(&res, h.Peerstore().PrivKey(h.ID()))
 		if err != nil {
 			log.Error("HandlerWithAuthAndSign", "signProtoMessage error", err)
 			return
@@ -350,5 +379,16 @@ func AwaitEOF(s network.Stream) error {
 		_ = s.Reset()
 		return err
 	}
-	return s.Close()
+	_ = s.Close()
+	return nil
+}
+
+// migrated from github.com/multiformats/go-multicodec@v0.1.6: header.go
+func headerSafe(path []byte) []byte {
+	l := len(path) + 1 // + \n
+	buf := make([]byte, l+1)
+	buf[0] = byte(l)
+	copy(buf[1:], path)
+	buf[l] = '\n'
+	return buf
 }

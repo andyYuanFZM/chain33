@@ -5,10 +5,19 @@
 package rpc
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/33cn/chain33/queue"
+	"github.com/33cn/chain33/rpc/ethrpc"
+	"golang.org/x/net/websocket"
+
+	"github.com/golang/protobuf/proto"
 
 	"github.com/33cn/chain33/client/mocks"
 	"github.com/33cn/chain33/common"
@@ -175,6 +184,125 @@ func testCreateTxCoins(t *testing.T, cfg *types.Chain33Config, jsonClient *jsonc
 	assert.Equal(t, fee, tx.Fee)
 }
 
+func TestEthRpc_Subscribe(t *testing.T) {
+
+	rpcCfg := new(types.RPC)
+	rpcCfg.GrpcBindAddr = "127.0.0.1:8101"
+	rpcCfg.JrpcBindAddr = "127.0.0.1:8200"
+	rpcCfg.Whitelist = []string{"127.0.0.1", "0.0.0.0"}
+	rpcCfg.JrpcFuncWhitelist = []string{"*"}
+	rpcCfg.GrpcFuncWhitelist = []string{"*"}
+	InitCfg(rpcCfg)
+
+	cfg := types.NewChain33Config(types.GetDefaultCfgstring())
+	subcfg := cfg.GetSubConfig()
+	sub, _ := types.ModifySubConfig(subcfg.RPC["eth"], "enable", true)
+	subcfg.RPC["eth"] = sub
+	cfg.GetModuleConfig().RPC = rpcCfg
+	api := new(mocks.QueueProtocolAPI)
+	q := queue.New("test")
+	q.SetConfig(cfg)
+
+	qcli := q.Client()
+	server := NewGRpcServer(qcli, api)
+	assert.NotNil(t, server)
+	rpc := new(RPC)
+	rpc.cfg = rpcCfg
+	rpc.gapi = server
+	rpc.cli = qcli
+	rpc.api = api
+	go rpc.handleSysEvent()
+	go server.Listen()
+	defer rpc.gapi.Close()
+
+	wsServer := ethrpc.NewHTTPServer(qcli, api)
+	wsServer.EnableWS()
+	go wsServer.Start()
+
+	api.On("GetConfig", mock.Anything).Return(cfg)
+	api.On("AddPushSubscribe", mock.Anything).Return(&types.ReplySubscribePush{IsOk: true}, nil)
+	api.On("Close", mock.Anything).Return()
+
+	time.Sleep(time.Millisecond * 500)
+	//websocket client
+	ws, err := websocket.Dial("ws://localhost:8546", "", "http://localhost:8546")
+	assert.Nil(t, err)
+	ws.Write([]byte(`{"jsonrpc":"2.0", "id": 1, "method": "eth_subscribe", "params": ["newHeads"]}`))
+	var data string
+	err = websocket.Message.Receive(ws, &data)
+	assert.Nil(t, err)
+	var subID struct {
+		Result string `json:"result,omitempty"`
+	}
+	err = json.Unmarshal([]byte(data), &subID)
+	assert.Nil(t, err)
+	require.Truef(t, len(subID.Result) > 0, data)
+	t.Log("subid", subID.Result)
+	time.Sleep(time.Second)
+	err = q.Client().Send(qcli.NewMessage("rpc", types.EventPushBlock, &types.PushData{Name: subID.Result, Value: &types.PushData_HeaderSeqs{
+		HeaderSeqs: &types.HeaderSeqs{
+			Seqs: []*types.HeaderSeq{
+				{
+					Num: 1,
+					Header: &types.Header{
+						Height: 1024,
+					},
+				},
+			},
+		},
+	}}), false)
+	assert.Nil(t, err)
+	err = websocket.Message.Receive(ws, &data)
+	assert.Nil(t, err)
+	t.Log("data", data)
+
+	//test evm logs
+
+	ws, err = websocket.Dial("ws://localhost:8546", "", "http://localhost:8546")
+	assert.Nil(t, err)
+	ws.Write([]byte(`{"jsonrpc":"2.0", "id": 1, "method": "eth_subscribe", "params": ["logs",{"address":"1JX6b8qpVFZ4FPqP4KT2HRTjYJrzRZGw7t"}]}`))
+	err = websocket.Message.Receive(ws, &data)
+	assert.Nil(t, err)
+
+	err = json.Unmarshal([]byte(data), &subID)
+	assert.Nil(t, err)
+	t.Log("subid", subID.Result)
+	time.Sleep(time.Second)
+	topic, _ := common.FromHex("0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef")
+	var topics [][]byte
+	topics = append(topics, topic)
+	var evmlog types.EVMLog
+	evmlog.Topic = topics
+	sendMsg := qcli.NewMessage("rpc", types.EventPushBlock, &types.PushData{Name: subID.Result, Value: &types.PushData_EvmLogs{
+		EvmLogs: &types.EVMTxLogsInBlks{
+			Logs4EVMPerBlk: []*types.EVMTxLogPerBlk{
+				{
+					Height: 1024,
+					TxAndLogs: []*types.EVMTxAndLogs{
+						{
+							Tx: &types.Transaction{
+								To: "1JX6b8qpVFZ4FPqP4KT2HRTjYJrzRZGw7t",
+							},
+							LogsPerTx: &types.EVMLogsPerTx{
+								Logs: []*types.EVMLog{
+									&evmlog,
+								},
+							},
+						},
+					},
+				},
+			},
+		}},
+	})
+	err = q.Client().Send(sendMsg, false)
+	assert.Nil(t, err)
+	err = websocket.Message.Receive(ws, &data)
+	assert.Nil(t, err)
+	t.Log("data", data)
+	wsServer.Close()
+	ws.Close()
+}
+
 func TestGrpc_Call(t *testing.T) {
 	rpcCfg := new(types.RPC)
 	rpcCfg.GrpcBindAddr = "127.0.0.1:8101"
@@ -219,7 +347,7 @@ func TestGrpc_Call(t *testing.T) {
 	api.On("GetBlockBySeq", mock.Anything).Return(&types.BlockSeq{}, nil)
 	blockSeq, err := client.GetBlockBySeq(ctx, &types.Int64{Data: 1})
 	assert.Nil(t, err)
-	assert.Equal(t, &types.BlockSeq{}, blockSeq)
+	assert.True(t, proto.Equal(&types.BlockSeq{}, blockSeq))
 
 	server.Close()
 	mock.AssertExpectationsForObjects(t, api)
@@ -228,8 +356,8 @@ func TestGrpc_Call(t *testing.T) {
 func TestRPC(t *testing.T) {
 	cfg := types.NewChain33Config(types.GetDefaultCfgstring())
 	rpcCfg := cfg.GetModuleConfig().RPC
-	rpcCfg.JrpcBindAddr = "8801"
-	rpcCfg.GrpcBindAddr = "8802"
+	rpcCfg.JrpcBindAddr = "localhost:8801"
+	rpcCfg.GrpcBindAddr = "localhost:8802"
 	rpcCfg.Whitlist = []string{"127.0.0.1"}
 	rpcCfg.JrpcFuncBlacklist = []string{"CloseQueue"}
 	rpcCfg.GrpcFuncBlacklist = []string{"CloseQueue"}
@@ -238,6 +366,9 @@ func TestRPC(t *testing.T) {
 	rpc := New(cfg)
 	client := &qmocks.Client{}
 	client.On("GetConfig", mock.Anything).Return(cfg)
+	client.On("Sub", mock.Anything).Return(mock.Anything)
+	var ret chan *queue.Message
+	client.On("Recv", mock.Anything).Return(ret)
 	rpc.SetQueueClient(client)
 
 	assert.Equal(t, client, rpc.GetQueueClient())
@@ -257,13 +388,13 @@ func TestCheckFuncList(t *testing.T) {
 	assert.True(t, checkJrpcFuncWhitelist(funcName))
 
 	grpcFuncWhitelist = make(map[string]bool)
-	assert.False(t, checkGrpcFuncWhitelist(funcName))
+	assert.False(t, checkGrpcFuncValidity(funcName))
 	grpcFuncWhitelist["*"] = true
-	assert.True(t, checkGrpcFuncWhitelist(funcName))
+	assert.True(t, checkGrpcFuncValidity(funcName))
 
 	delete(grpcFuncWhitelist, "*")
 	grpcFuncWhitelist[funcName] = true
-	assert.True(t, checkGrpcFuncWhitelist(funcName))
+	assert.True(t, checkGrpcFuncValidity(funcName))
 
 	jrpcFuncBlacklist = make(map[string]bool)
 	assert.False(t, checkJrpcFuncBlacklist(funcName))
@@ -271,8 +402,8 @@ func TestCheckFuncList(t *testing.T) {
 	assert.True(t, checkJrpcFuncBlacklist(funcName))
 
 	grpcFuncBlacklist = make(map[string]bool)
-	assert.False(t, checkGrpcFuncBlacklist(funcName))
+	assert.True(t, checkGrpcFuncValidity(funcName))
 	grpcFuncBlacklist[funcName] = true
-	assert.True(t, checkGrpcFuncBlacklist(funcName))
+	assert.False(t, checkGrpcFuncValidity(funcName))
 
 }

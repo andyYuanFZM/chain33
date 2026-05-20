@@ -11,7 +11,6 @@ import (
 
 	"github.com/33cn/chain33/common"
 	"github.com/33cn/chain33/common/crypto"
-	proto "github.com/golang/protobuf/proto"
 )
 
 // Hash 获取block的hash值
@@ -22,7 +21,7 @@ func (block *Block) Hash(cfg *Chain33Config) []byte {
 	return block.HashOld()
 }
 
-//HashByForkHeight hash 通过自己设置的fork 高度计算 hash
+// HashByForkHeight hash 通过自己设置的fork 高度计算 hash
 func (block *Block) HashByForkHeight(forkheight int64) []byte {
 	if block.Height >= forkheight {
 		return block.HashNew()
@@ -30,21 +29,15 @@ func (block *Block) HashByForkHeight(forkheight int64) []byte {
 	return block.HashOld()
 }
 
-//HashNew 新版本的Hash
+// HashNew 新版本的Hash
 func (block *Block) HashNew() []byte {
-	data, err := proto.Marshal(block.getHeaderHashNew())
-	if err != nil {
-		panic(err)
-	}
+	data := Encode(block.getHeaderHashNew())
 	return common.Sha256(data)
 }
 
-//HashOld 老版本的hash
+// HashOld 老版本的hash
 func (block *Block) HashOld() []byte {
-	data, err := proto.Marshal(block.getHeaderHashOld())
-	if err != nil {
-		panic(err)
-	}
+	data := Encode(block.getHeaderHashOld())
 	return common.Sha256(data)
 }
 
@@ -66,6 +59,18 @@ func (block *Block) GetHeader(cfg *Chain33Config) *Header {
 	head.TxCount = int64(len(block.Txs))
 	head.Hash = block.Hash(cfg)
 	return head
+}
+
+// SetHeader 设置header, 注意相关字段必须和GetHeader一致, 一起维护
+func (block *Block) SetHeader(header *Header) {
+	block.Version = header.Version
+	block.ParentHash = header.ParentHash
+	block.TxHash = header.TxHash
+	block.BlockTime = header.BlockTime
+	block.Height = header.Height
+	block.Difficulty = header.Difficulty
+	block.StateHash = header.StateHash
+	block.Signature = header.Signature
 }
 
 func (block *Block) getHeaderHashOld() *Header {
@@ -185,18 +190,18 @@ func checksign(done <-chan struct{}, taskes <-chan *Transaction, c chan<- result
 // CheckSign 检测签名
 func CheckSign(data []byte, execer string, sign *Signature, blockHeight int64) bool {
 	//GetDefaultSign: 系统内置钱包，非插件中的签名
-	c, err := crypto.New(GetSignName(execer, int(sign.Ty)), crypto.WithNewOptionEnableCheck(blockHeight))
+	c, err := crypto.Load(GetSignName(execer, int(sign.Ty)), blockHeight)
 	if err != nil {
 		return false
 	}
 	return c.Validate(data, sign.Pubkey, sign.Signature) == nil
 }
 
-//FilterParaTxsByTitle 过滤指定title的平行链交易
-//1，单笔平行连交易
-//2,交易组中的平行连交易，需要将整个交易组都过滤出来
-//目前暂时不返回单个交易的proof证明路径，
-//后面会将平行链的交易组装到一起，构成一个子roothash。会返回子roothash的proof证明路径
+// FilterParaTxsByTitle 过滤指定title的平行链交易
+// 1，单笔平行连交易
+// 2,交易组中的平行连交易，需要将整个交易组都过滤出来
+// 目前暂时不返回单个交易的proof证明路径，
+// 后面会将平行链的交易组装到一起，构成一个子roothash。会返回子roothash的proof证明路径
 func (blockDetail *BlockDetail) FilterParaTxsByTitle(cfg *Chain33Config, title string) *ParaTxDetail {
 	var paraTx ParaTxDetail
 	paraTx.Header = blockDetail.Block.GetHeader(cfg)
@@ -225,7 +230,7 @@ func (blockDetail *BlockDetail) FilterParaTxsByTitle(cfg *Chain33Config, title s
 	return &paraTx
 }
 
-//filterParaTxGroup 获取para交易所在交易组信息
+// filterParaTxGroup 获取para交易所在交易组信息
 func (blockDetail *BlockDetail) filterParaTxGroup(tx *Transaction, index int) ([]*TxDetail, int) {
 	var headIdx int
 	var txDetails []*TxDetail

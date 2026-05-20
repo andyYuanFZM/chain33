@@ -4,7 +4,7 @@ import "p2p.proto";
 import "blockchain.proto";
 
 package types;
-option go_package = "github.com/33cn/chain33/types";
+option  go_package = "github.com/33cn/chain33/types";
 
 /**
  * 通用消息体
@@ -275,12 +275,12 @@ message NodeInfo {
 }
 
 message PeerInfo {
-    bytes    ID              = 1;
+    bytes          ID        = 1;
     repeated bytes MultiAddr = 2;
 }
 
 message ChunkProvider {
-    bytes    chunkHash          = 1;
+    bytes             chunkHash = 1;
     repeated PeerInfo peerInfos = 2;
 }
 
@@ -364,4 +364,40 @@ message ProtocolInfo {
     string ratein    = 2;
     string rateout   = 3;
     string ratetotal = 4;
+}
+
+/**
+ * blackinfo 节点黑名单列表
+ */
+
+message Blacklist {
+    repeated BlackInfo blackinfo = 1;
+}
+
+message BlackInfo {
+    //节点名称，pid
+    string peerName = 1;
+    // 节点的IP地址
+    string remoteAddr = 2;
+    //生命周期，剩余解除的时间
+    int64 lifetime = 3;
+}
+
+message BlackPeer {
+    string peerAddr = 1;
+    string peerName = 2;
+    string lifetime = 3;
+}
+
+// Statistical  用于统计信息的获取
+message Statistical {
+    repeated Peer peers    = 1;
+    NodeNetInfo   nodeinfo = 2;
+}
+
+// SetPeer 通过rpc 方式连接指定的节点
+message SetPeer {
+    string peerAddr = 1;
+    string pid      = 2;
+    bool   seed     = 3;
 }

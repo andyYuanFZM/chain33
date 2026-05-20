@@ -17,8 +17,8 @@ const (
 	// TyCommitDelayTxAction commit delay transaction action id
 	TyCommitDelayTxAction = iota + 101
 
-	// UnknownActionName unknown action name
-	UnknownActionName = "UnknownActionName"
+	// UnknownActionName 存证类型交易
+	UnknownActionName = "notary"
 	// NameCommitDelayTxAction commit delay transaction action name
 	NameCommitDelayTxAction = "CommitDelayTx"
 )
@@ -32,6 +32,19 @@ const (
 	NameCommitDelayTxLog = "CommitDelayTxLog"
 )
 
+// query func name
+const (
+
+	// QueryGetDelayTxInfo query func name
+	QueryGetDelayTxInfo = "GetDelayTxInfo"
+)
+
+// fork
+const (
+	// ForkUseTimeDelay use block time as delay type, instead of block height
+	ForkUseTimeDelay = "ForkUseTimeDelay"
+)
+
 var (
 	// NoneX driver name
 	NoneX      = "none"
@@ -40,7 +53,7 @@ var (
 	}
 	logmap = map[int64]*types.LogInfo{
 
-		TyCommitDelayTxLog: {Ty: reflect.TypeOf(&CommitDelayTxLog{}), Name: NameCommitDelayTxLog},
+		TyCommitDelayTxLog: {Ty: reflect.TypeOf(CommitDelayTxLog{}), Name: NameCommitDelayTxLog},
 	}
 )
 
@@ -51,11 +64,12 @@ func init() {
 
 }
 
-//InitFork init
+// InitFork init
 func InitFork(cfg *types.Chain33Config) {
+	cfg.RegisterDappFork(NoneX, ForkUseTimeDelay, 0)
 }
 
-//InitExecutor init Executor
+// InitExecutor init Executor
 func InitExecutor(cfg *types.Chain33Config) {
 	types.RegistorExecutor(NoneX, NewType(cfg))
 }
@@ -78,19 +92,37 @@ func (n *NoneType) GetPayload() types.Message {
 	return &NoneAction{}
 }
 
+// DecodePayloadValue decode payload value
+func (n *NoneType) DecodePayloadValue(tx *types.Transaction) (string, reflect.Value, error) {
+	name, value, err := decodeNonePayload(tx)
+	return name, value, err
+}
+
 // ActionName return action a string name
-func (n NoneType) ActionName(tx *types.Transaction) string {
+func (n *NoneType) ActionName(tx *types.Transaction) string {
+	return ActionName(tx)
+}
+
+// ActionName return action a string name
+func ActionName(tx *types.Transaction) string {
+	name, _, _ := decodeNonePayload(tx)
+	return name
+}
+
+// decodeNonePayload decode payload
+func decodeNonePayload(tx *types.Transaction) (string, reflect.Value, error) {
+
 	action := &NoneAction{}
 	err := types.Decode(tx.Payload, action)
 	if err != nil {
-		return UnknownActionName
+		return UnknownActionName, reflect.ValueOf(nil), types.ErrActionNotSupport
 	}
 
 	if action.Ty == TyCommitDelayTxAction {
-		return NameCommitDelayTxAction
+		return NameCommitDelayTxAction, reflect.ValueOf(action.GetCommitDelayTx()), nil
 	}
 
-	return UnknownActionName
+	return UnknownActionName, reflect.ValueOf(nil), types.ErrActionNotSupport
 }
 
 // GetLogMap  get log for map

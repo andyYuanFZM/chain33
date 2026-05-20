@@ -48,7 +48,7 @@ func newNone() drivers.Driver {
 	return n
 }
 
-//InitExecType the initialization process is relatively heavyweight, lots of reflect, so it's global
+// InitExecType the initialization process is relatively heavyweight, lots of reflect, so it's global
 func InitExecType() {
 	ety := types.LoadExecutorType(driverName)
 	ety.InitFuncList(types.ListMethod(&None{}))
@@ -57,4 +57,17 @@ func InitExecType() {
 // GetDriverName return dcrivername at register
 func (n *None) GetDriverName() string {
 	return driverName
+}
+
+// IsFriend 控制none合约db key修改权限
+func (n *None) IsFriend(self, dbKey []byte, checkTx *types.Transaction) bool {
+
+	execName := types.GetParaExecName(checkTx.Execer)
+	// 延时存证交易需要在主链和平行链同时执行(#1262)
+	if string(execName) == ntypes.NoneX &&
+		ntypes.ActionName(checkTx) == ntypes.NameCommitDelayTxAction {
+		return true
+	}
+
+	return false
 }

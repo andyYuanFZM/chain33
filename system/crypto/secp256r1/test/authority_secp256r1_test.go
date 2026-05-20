@@ -27,7 +27,7 @@ import (
 
 var (
 	transfer = &cty.CoinsAction{Value: nil, Ty: cty.CoinsActionTransfer}
-	to       = address.PubKeyToAddress(privKey.PubKey().Bytes()).String()
+	to       = address.PubKeyToAddr(address.DefaultID, privKey.PubKey().Bytes())
 	tx1      = &types.Transaction{Execer: []byte("coins"), Payload: types.Encode(transfer), Fee: 1000000, Expire: 2, To: to}
 	tx2      = &types.Transaction{Execer: []byte("coins"), Payload: types.Encode(transfer), Fee: 100000000, Expire: 0, To: to}
 	tx3      = &types.Transaction{Execer: []byte("coins"), Payload: types.Encode(transfer), Fee: 200000000, Expire: 0, To: to}
@@ -45,14 +45,14 @@ var (
 
 	privRaw, _  = common.FromHex("CC38546E9E659D15E6B4893F0AB32A06D103931A8230B0BDE71459D2B27D6944")
 	tr          = &cty.CoinsAction_Transfer{Transfer: &types.AssetsTransfer{Amount: int64(1e8)}}
-	secpp256, _ = crypto.New(types.GetSignName("", types.SECP256K1))
+	secpp256, _ = crypto.Load(types.GetSignName("", types.SECP256K1), -1)
 	privKey, _  = secpp256.PrivKeyFromBytes(privRaw)
 	tx14        = &types.Transaction{
 		Execer:  []byte("coins"),
 		Payload: types.Encode(&cty.CoinsAction{Value: tr, Ty: cty.CoinsActionTransfer}),
 		Fee:     1000000,
 		Expire:  2,
-		To:      address.PubKeyToAddress(privKey.PubKey().Bytes()).String(),
+		To:      address.PubKeyToAddr(address.DefaultID, privKey.PubKey().Bytes()),
 	}
 )
 
@@ -146,7 +146,7 @@ func (loader *UserLoader) loadUsers() error {
 }
 
 func (loader *UserLoader) genCryptoPriv(keyBytes []byte) (crypto.PrivKey, error) {
-	cr, err := crypto.New(types.GetSignName("cert", loader.signType))
+	cr, err := crypto.Load(types.GetSignName("cert", loader.signType), -1)
 	if err != nil {
 		return nil, fmt.Errorf("create crypto %s failed, error:%s", types.GetSignName("cert", loader.signType), err)
 	}
@@ -174,7 +174,8 @@ func (loader *UserLoader) Get(userName, orgName string) (*User, error) {
 	return resp, nil
 }
 
-/**
+/*
+*
 初始化Author实例和userloader
 */
 func initEnv() (*types.Chain33Config, error) {
@@ -208,7 +209,8 @@ func initEnv() (*types.Chain33Config, error) {
 	return cfg, nil
 }
 
-/**
+/*
+*
 TestCase01 带证书的交易验签
 */
 func TestChckSign(t *testing.T) {
@@ -222,7 +224,8 @@ func TestChckSign(t *testing.T) {
 	assert.Equal(t, true, tx1.CheckSign(0))
 }
 
-/**
+/*
+*
 TestCase02 带证书的多交易验签
 */
 func TestChckSigns(t *testing.T) {
@@ -235,13 +238,14 @@ func TestChckSigns(t *testing.T) {
 
 	for i, tx := range txs {
 		if !tx.CheckSign(0) {
-			t.Error(fmt.Sprintf("error check tx[%d]", i+1))
+			t.Errorf("error check tx[%d]", i+1)
 			return
 		}
 	}
 }
 
-/**
+/*
+*
 TestCase03 带证书的交易并行验签
 */
 func TestChckSignsPara(t *testing.T) {
@@ -260,7 +264,8 @@ func TestChckSignsPara(t *testing.T) {
 	}
 }
 
-/**
+/*
+*
 TestCase04 不带证书，公链签名算法验证
 */
 func TestChckSignWithNoneAuth(t *testing.T) {
@@ -278,15 +283,16 @@ func TestChckSignWithNoneAuth(t *testing.T) {
 	}
 }
 
-/**
+/*
+*
 TestCase05 不带证书，secp256r1签名验证
 */
 func TestChckSignWithEcdsa(t *testing.T) {
-	ecdsacrypto, _ := crypto.New(types.GetSignName("cert", secp256r1.ID))
+	ecdsacrypto, _ := crypto.Load(types.GetSignName("cert", secp256r1.ID), -1)
 	privKeyecdsa, _ := ecdsacrypto.PrivKeyFromBytes(privRaw)
 	tx16 := &types.Transaction{Execer: []byte("coins"),
 		Payload: types.Encode(&cty.CoinsAction{Value: tr, Ty: cty.CoinsActionTransfer}),
-		Fee:     1000000, Expire: 2, To: address.PubKeyToAddress(privKeyecdsa.PubKey().Bytes()).String()}
+		Fee:     1000000, Expire: 2, To: address.PubKeyToAddr(address.DefaultID, privKey.PubKey().Bytes())}
 
 	cfg, err := initEnv()
 	if err != nil {

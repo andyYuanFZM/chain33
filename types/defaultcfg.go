@@ -12,6 +12,11 @@ TxHeight=true
 CoinSymbol="bty"
 ChainID=33
 
+[address]
+defaultDriver="btc"
+[address.enableHeight]
+eth=-2
+
 # crypto模块配置
 [crypto]
 enableTypes=[]    #设置启用的加密插件名称，不配置启用所有
@@ -19,6 +24,9 @@ enableTypes=[]    #设置启用的加密插件名称，不配置启用所有
 secp256k1=0
 [crypto.sub.secp256k1] #支持插件子配置
 
+[crypto.sub.secp256k1eth]
+#兼容EVM链的链ID
+evmChainID=3999
 [log]
 # 日志级别，支持debug(dbug)/info/warn/error(eror)/crit
 loglevel = "debug"
@@ -85,6 +93,12 @@ grpcBindAddr="localhost:0"
 whitelist=["127.0.0.1"]
 jrpcFuncWhitelist=["*"]
 grpcFuncWhitelist=["*"]
+[rpc.sub.eth]
+enable=false
+web3CliVer="Geth/v1.8.15-omnibus-255989da/linux-amd64/go1.10.1"
+
+[rpc.parachain]
+mainChainGrpcAddr="localhost:8802"
 
 [mempool]
 name="timeline"
@@ -131,7 +145,6 @@ targetTimespan = 288 #only for test
 targetTimePerBlock = 2
 
 [consensus.sub.para]
-ParaRemoteGrpcClient="localhost:8802"
 #主链指定高度的区块开始同步
 startHeight=345850
 #打包时间间隔，单位秒
@@ -191,7 +204,13 @@ minerwhitelist=["*"]
 [exec]
 enableStat=false
 enableMVCC=false
+
+#代理执行器地址
+proxyExecAddress="0x0000000000000000000000000000000000200005"
 alias=["token1:token","token2:token","token3:token"]
+[exec.sub.coins]
+#允许evm执行器操作coins
+friendExecer=["evm"]
 
 [exec.sub.token]
 saveTokenTxList=true
@@ -221,6 +240,8 @@ superManager=[
     "12qyocayNF7Lv6C9qW4avxs2E7U41fKSfv", 
     "1Q8hGLfoGe63efeWa8fJ4Pnukhkngt6poK"
 ]
+autonomyExec=""
+
 [exec.sub.autonomy]
 total="16htvcBNSEA7fZhAdLJphDwQRQJaHpyHTp"
 useBalance=false
@@ -229,7 +250,7 @@ useBalance=false
 jdkPath="../../../../build/j2sdk-image"
 `
 
-//GetDefaultCfgstring ...
+// GetDefaultCfgstring ...
 func GetDefaultCfgstring() string {
 	return cfgstring
 }

@@ -5,11 +5,14 @@
 package rpc
 
 import (
+	"errors"
 	"time"
 
 	"strings"
 
 	"github.com/33cn/chain33/common"
+	"github.com/33cn/chain33/common/address"
+	"github.com/33cn/chain33/queue"
 	pb "github.com/33cn/chain33/types"
 	"golang.org/x/net/context"
 )
@@ -37,6 +40,23 @@ func (g *Grpc) SendTransactionSync(ctx context.Context, in *pb.Transaction) (*pb
 // SendTransaction send transaction by network
 func (g *Grpc) SendTransaction(ctx context.Context, in *pb.Transaction) (*pb.Reply, error) {
 	return g.cli.SendTx(in)
+}
+
+// SendTransactions send transaction by network
+func (g *Grpc) SendTransactions(ctx context.Context, in *pb.Transactions) (*pb.Replies, error) {
+	if len(in.GetTxs()) == 0 {
+		return nil, nil
+	}
+	reps := &pb.Replies{ReplyList: make([]*pb.Reply, 0, len(in.GetTxs()))}
+	for _, tx := range in.GetTxs() {
+		reply, err := g.cli.SendTx(tx)
+		if err != nil {
+			// grpc内部不允许error非空情况下返回参数,需要把错误信息记录在结构中
+			reply = &pb.Reply{Msg: []byte(err.Error())}
+		}
+		reps.ReplyList = append(reps.ReplyList, reply)
+	}
+	return reps, nil
 }
 
 // CreateNoBalanceTxs create multiple transaction with no balance
@@ -74,8 +94,8 @@ func (g *Grpc) CreateRawTransaction(ctx context.Context, in *pb.CreateTx) (*pb.U
 	return &pb.UnsignTx{Data: reply}, nil
 }
 
-// ReWriteRawTx re-write raw tx parameters of grpc
-func (g *Grpc) ReWriteRawTx(ctx context.Context, in *pb.ReWriteRawTx) (*pb.UnsignTx, error) {
+// ReWriteTx re-write raw tx parameters of grpc
+func (g *Grpc) ReWriteTx(ctx context.Context, in *pb.ReWriteRawTx) (*pb.UnsignTx, error) {
 	reply, err := g.cli.ReWriteRawTx(in)
 	if err != nil {
 		return nil, err
@@ -531,7 +551,7 @@ func (g *Grpc) GetParaTxByHeight(ctx context.Context, in *pb.ReqParaTxByHeight) 
 	return g.cli.GetParaTxByHeight(in)
 }
 
-//GetAccount 通过地址标签获取账户地址以及账户余额信息
+// GetAccount 通过地址标签获取账户地址以及账户余额信息
 func (g *Grpc) GetAccount(ctx context.Context, in *pb.ReqGetAccount) (*pb.WalletAccount, error) {
 	acc, err := g.cli.ExecWalletFunc("wallet", "WalletGetAccount", in)
 	if err != nil {
@@ -554,24 +574,163 @@ func (g *Grpc) GetCryptoList(ctx context.Context, in *pb.ReqNil) (*pb.CryptoList
 	return g.cli.GetCryptoList(), nil
 }
 
+// GetAddressDrivers 获取已注册地址插件
+func (g *Grpc) GetAddressDrivers(ctx context.Context, in *pb.ReqNil) (*pb.AddressDrivers, error) {
+	return g.cli.GetAddressDrivers(), nil
+}
+
 // SendDelayTransaction send delay tx
 func (g *Grpc) SendDelayTransaction(ctx context.Context, in *pb.DelayTx) (*pb.Reply, error) {
 	return g.cli.SendDelayTx(in, true)
 }
 
+// GetWalletRecoverAddress get recover addr
+func (g *Grpc) GetWalletRecoverAddress(ctx context.Context, in *pb.ReqGetWalletRecoverAddr) (*pb.ReplyString, error) {
+	return g.cli.GetWalletRecoverAddr(in)
+}
+
+// SignWalletRecoverTx sign wallet recover tx
+func (g *Grpc) SignWalletRecoverTx(ctx context.Context, in *pb.ReqSignWalletRecoverTx) (*pb.ReplySignRawTx, error) {
+	return g.cli.SignWalletRecoverTx(in)
+}
+
+// GetFinalizedBlock get finalized block choice
+func (g *Grpc) GetFinalizedBlock(ctx context.Context, in *pb.ReqNil) (*pb.SnowChoice, error) {
+
+	choice, err := g.cli.GetFinalizedBlock()
+	if err != nil {
+		return nil, err
+	}
+
+	return choice, nil
+}
+
 // GetChainConfig 获取chain config 参数
 func (g *Grpc) GetChainConfig(ctx context.Context, in *pb.ReqNil) (*pb.ChainConfigInfo, error) {
 	cfg := g.cli.GetConfig()
+	currentH := int64(0)
+	lastH, err := g.GetLastHeader(ctx, in)
+	if err == nil {
+		currentH = lastH.GetHeight()
+	}
 	return &pb.ChainConfigInfo{
-		Title:          cfg.GetTitle(),
-		CoinExec:       cfg.GetCoinExec(),
-		CoinSymbol:     cfg.GetCoinSymbol(),
-		CoinPrecision:  cfg.GetCoinPrecision(),
-		TokenPrecision: cfg.GetTokenPrecision(),
-		ChainID:        cfg.GetChainID(),
-		MaxTxFee:       cfg.GetMaxTxFee(),
-		MinTxFeeRate:   cfg.GetMinTxFeeRate(),
-		MaxTxFeeRate:   cfg.GetMaxTxFeeRate(),
-		IsPara:         cfg.IsPara(),
+		Title:            cfg.GetTitle(),
+		CoinExec:         cfg.GetCoinExec(),
+		CoinSymbol:       cfg.GetCoinSymbol(),
+		CoinPrecision:    cfg.GetCoinPrecision(),
+		TokenPrecision:   cfg.GetTokenPrecision(),
+		ChainID:          cfg.GetChainID(),
+		MaxTxFee:         cfg.GetMaxTxFee(currentH),
+		MinTxFeeRate:     cfg.GetMinTxFeeRate(),
+		MaxTxFeeRate:     cfg.GetMaxTxFeeRate(),
+		IsPara:           cfg.IsPara(),
+		DefaultAddressID: address.GetDefaultAddressID(),
 	}, nil
+}
+
+// ConvertExectoAddr 根据执行器的名字创建地址
+func (g *Grpc) ConvertExectoAddr(ctx context.Context, in *pb.ReqString) (*pb.ReplyString, error) {
+	addr := address.ExecAddress(in.GetData())
+	return &pb.ReplyString{Data: addr}, nil
+}
+
+// GetCoinSymbol get coin symbol
+func (g *Grpc) GetCoinSymbol(ctx context.Context, in *pb.ReqNil) (*pb.ReplyString, error) {
+	return &pb.ReplyString{Data: g.cli.GetConfig().GetCoinSymbol()}, nil
+}
+
+// GetBlockSequences ...
+func (g *Grpc) GetBlockSequences(ctx context.Context, in *pb.ReqBlocks) (*pb.BlockSequences, error) {
+	return g.cli.GetBlockSequences(in)
+}
+
+// AddPushSubscribe ...
+func (g *Grpc) AddPushSubscribe(ctx context.Context, in *pb.PushSubscribeReq) (*pb.ReplySubscribePush, error) {
+	return g.cli.AddPushSubscribe(in)
+}
+
+// ListPushes  列举推送服务
+func (g *Grpc) ListPushes(ctx context.Context, in *pb.ReqNil) (*pb.PushSubscribes, error) {
+	resp, err := g.cli.ListPushes()
+	if err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// GetPushSeqLastNum  Get Seq Call Back Last Num
+func (g *Grpc) GetPushSeqLastNum(ctx context.Context, in *pb.ReqString) (*pb.Int64, error) {
+	return g.cli.GetPushSeqLastNum(in)
+}
+
+// SubEvent 订阅消息推送服务
+func (g *Grpc) SubEvent(in *pb.ReqSubscribe, resp pb.Chain33_SubEventServer) error {
+	sub := g.hashTopic(in.Name)
+	dataChan := make(chan *queue.Message, 128)
+	if sub == nil {
+		sub = &subInfo{topic: in.GetName(), subType: (PushType)(in.Type).string(), subChan: make(map[chan *queue.Message]string), since: time.Now()}
+		//相关订阅信息加入到缓存中
+		g.addSubInfo(sub)
+		g.addSubChan(in.GetName(), dataChan)
+		var subReq pb.PushSubscribeReq
+		subReq.Encode = "grpc"
+		subReq.Name = in.GetName()
+		subReq.Contract = in.GetContract()
+		subReq.Type = in.GetType()
+		if in.GetFromBlock() != 0 { //从指定高度订阅
+			hash, err := g.GetBlockHash(context.Background(), &pb.ReqInt{Height: in.GetFromBlock()})
+			if err != nil {
+				return err
+			}
+			seqs, err := g.GetSequenceByHash(context.Background(), &pb.ReqHash{Hash: hash.Hash})
+			if err != nil {
+				return err
+			}
+			subReq.LastHeight = in.GetFromBlock()
+			subReq.LastBlockHash = common.HashHex(hash.Hash)
+			subReq.LastSequence = seqs.Data
+		}
+		reply, err := g.cli.AddPushSubscribe(&subReq)
+		if err != nil {
+			log.Error("grpc SubEvent", "AddPushSubscribe", err)
+			g.delSubInfo(in.GetName(), nil)
+			return err
+		}
+		if !reply.GetIsOk() {
+			g.delSubInfo(in.GetName(), nil)
+			return errors.New(reply.GetMsg())
+		}
+
+	} else {
+		g.addSubChan(in.GetName(), dataChan)
+	}
+	defer func() {
+		g.delSubInfo(in.GetName(), dataChan)
+	}()
+	var err error
+	for msg := range dataChan {
+
+		pushData, ok := msg.GetData().(*pb.PushData)
+		if ok {
+			err = resp.Send(pushData)
+			if err != nil {
+				log.Error("grpc send ", "err:", err.Error())
+				break
+			}
+		} else {
+			log.Error("grpc SubEvent", msg)
+		}
+	}
+	return err
+}
+
+// UnSubEvent 取消订阅
+func (g *Grpc) UnSubEvent(ctx context.Context, in *pb.ReqString) (*pb.Reply, error) {
+	//删除缓存的TopicID
+	err := g.delSubInfo(in.GetData(), nil)
+	if err != nil {
+		return nil, err
+	}
+	//TODO 发送指令给blockchain 停止推送
+	return &pb.Reply{IsOk: true}, nil
 }

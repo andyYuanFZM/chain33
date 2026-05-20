@@ -6,9 +6,9 @@ package util
 
 import (
 	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"io/ioutil"
 	"math/rand"
 	"os"
 	"os/user"
@@ -24,6 +24,7 @@ import (
 	"github.com/33cn/chain33/common/log/log15"
 	"github.com/33cn/chain33/common/merkle"
 	"github.com/33cn/chain33/queue"
+	_ "github.com/33cn/chain33/system/address" //init address driver
 	"github.com/33cn/chain33/types"
 	"github.com/pkg/errors"
 )
@@ -34,7 +35,7 @@ func init() {
 
 var ulog = log15.New("module", "util")
 
-//GetParaExecName : 如果 name 没有 paraName 前缀，那么加上这个前缀
+// GetParaExecName : 如果 name 没有 paraName 前缀，那么加上这个前缀
 func GetParaExecName(paraName string, name string) string {
 	if strings.HasPrefix(name, "user.p.") {
 		return name
@@ -72,7 +73,7 @@ func MakeStringToLower(in string, pos, count int) (out string, err error) {
 	return
 }
 
-//GenNoneTxs : 创建一些 none 执行器的 交易列表，一般用于测试
+// GenNoneTxs : 创建一些 none 执行器的 交易列表，一般用于测试
 func GenNoneTxs(cfg *types.Chain33Config, priv crypto.PrivKey, n int64) (txs []*types.Transaction) {
 	for i := 0; i < int(n); i++ {
 		txs = append(txs, CreateNoneTx(cfg, priv))
@@ -80,7 +81,7 @@ func GenNoneTxs(cfg *types.Chain33Config, priv crypto.PrivKey, n int64) (txs []*
 	return txs
 }
 
-//GenCoinsTxs : generate txs to be executed on exector coin
+// GenCoinsTxs : generate txs to be executed on exector coin
 func GenCoinsTxs(cfg *types.Chain33Config, priv crypto.PrivKey, n int64) (txs []*types.Transaction) {
 	to, _ := Genaddress()
 	for i := 0; i < int(n); i++ {
@@ -89,9 +90,9 @@ func GenCoinsTxs(cfg *types.Chain33Config, priv crypto.PrivKey, n int64) (txs []
 	return txs
 }
 
-//Genaddress : generate a address
+// Genaddress : generate a address
 func Genaddress() (string, crypto.PrivKey) {
-	cr, err := crypto.New(types.GetSignName("", types.SECP256K1))
+	cr, err := crypto.Load(types.GetSignName("", types.SECP256K1), -1)
 	if err != nil {
 		panic(err)
 	}
@@ -99,8 +100,8 @@ func Genaddress() (string, crypto.PrivKey) {
 	if err != nil {
 		panic(err)
 	}
-	addrto := address.PubKeyToAddress(privto.PubKey().Bytes())
-	return addrto.String(), privto
+	addrto := address.PubKeyToAddr(address.DefaultID, privto.PubKey().Bytes())
+	return addrto, privto
 }
 
 // CreateNoneTx : Create None Tx
@@ -124,7 +125,7 @@ func CreateCoinsTxWithTxHeight(cfg *types.Chain33Config, priv crypto.PrivKey, to
 	return tx
 }
 
-//CreateNoneTxWithTxHeight 使用txHeight作为交易过期
+// CreateNoneTxWithTxHeight 使用txHeight作为交易过期
 func CreateNoneTxWithTxHeight(cfg *types.Chain33Config, priv crypto.PrivKey, txHeight int64) *types.Transaction {
 
 	tx := CreateNoneTx(cfg, nil)
@@ -150,7 +151,7 @@ func CreateTxWithExecer(cfg *types.Chain33Config, priv crypto.PrivKey, execer st
 	return tx
 }
 
-//TestingT 测试类型
+// TestingT 测试类型
 type TestingT interface {
 	Error(args ...interface{})
 	Log(args ...interface{})
@@ -192,7 +193,9 @@ func CreateManageTx(cfg *types.Chain33Config, priv crypto.PrivKey, key, op, valu
 // CreateCoinsTx : Create Coins Tx
 func CreateCoinsTx(cfg *types.Chain33Config, priv crypto.PrivKey, to string, amount int64) *types.Transaction {
 	tx := createCoinsTx(cfg, to, amount)
-	tx.Sign(types.SECP256K1, priv)
+	if priv != nil {
+		tx.Sign(types.SECP256K1, priv)
+	}
 	return tx
 }
 
@@ -216,7 +219,7 @@ func createCoinsTx(cfg *types.Chain33Config, to string, amount int64) *types.Tra
 	return tx
 }
 
-//CreateTxWithTxHeight : Create Tx With Tx Height
+// CreateTxWithTxHeight : Create Tx With Tx Height
 func CreateTxWithTxHeight(cfg *types.Chain33Config, priv crypto.PrivKey, to string, amount, expire int64) *types.Transaction {
 	tx := createCoinsTx(cfg, to, amount)
 	tx.Expire = expire + types.TxHeightFlag
@@ -247,7 +250,7 @@ func CreateNoneBlock(cfg *types.Chain33Config, priv crypto.PrivKey, n int64) *ty
 	return newblock
 }
 
-//CreateCoinsBlock : create coins block, n size
+// CreateCoinsBlock : create coins block, n size
 func CreateCoinsBlock(cfg *types.Chain33Config, priv crypto.PrivKey, n int64) *types.Block {
 	newblock := &types.Block{}
 	newblock.Height = 1
@@ -318,7 +321,7 @@ func PreExecBlock(client queue.Client, prevStateRoot []byte, block *types.Block,
 			}
 		}
 		signOK := types.VerifySignature(config, block, unverifiedTxs)
-		ulog.Debug("PreExecBlock", "height", block.GetHeight(), "checkCount", len(unverifiedTxs), "CheckSign", types.Since(beg))
+		ulog.Info("PreExecBlock", "height", block.GetHeight(), "checkCount", len(unverifiedTxs), "CheckSign", types.Since(beg))
 		if !signOK {
 			return nil, nil, types.ErrSign
 		}
@@ -350,7 +353,7 @@ func PreExecBlock(client queue.Client, prevStateRoot []byte, block *types.Block,
 	beg = types.Now()
 	//对区块的正确性保持乐观，交易查重和执行并行处理，提高效率
 	receipts, err := ExecTx(client, prevStateRoot, block)
-	ulog.Debug("PreExecBlock", "height", block.GetHeight(), "ExecTx", types.Since(beg))
+	ulog.Info("PreExecBlock", "height", block.GetHeight(), "ExecTx", types.Since(beg))
 	beg = types.Now()
 
 	//检查交易查重结果
@@ -363,7 +366,7 @@ func PreExecBlock(client queue.Client, prevStateRoot []byte, block *types.Block,
 		block.Txs = types.CacheToTxs(cacheTxs)
 		receipts, err = ExecTx(client, prevStateRoot, block)
 	}
-	ulog.Debug("PreExecBlock", "height", block.GetHeight(), "WaitDupCheck", types.Since(beg))
+	ulog.Info("PreExecBlock", "height", block.GetHeight(), "WaitDupCheck", types.Since(beg))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -393,21 +396,26 @@ func PreExecBlock(client queue.Client, prevStateRoot []byte, block *types.Block,
 	block.Txs = block.Txs[:index]
 	cacheTxs = cacheTxs[:index]
 
-	//检查block的txhash值
-	var txHash []byte
 	height := block.Height
 	//此时需要区分主链和平行链
 	if config.IsPara() {
 		height = block.MainHeight
 	}
+
+	var txHash []byte
 	if !config.IsFork(height, "ForkRootHash") {
 		txHash = merkle.CalcMerkleRootCache(cacheTxs)
 	} else {
 		txHash = merkle.CalcMerkleRoot(config, height, types.TransactionSort(block.Txs))
 	}
+	// 非本节点产生的区块, 校验TxHash, 其他节点errReturn = true
 	if errReturn && !bytes.Equal(txHash, block.TxHash) {
+		ulog.Error("PreExecBlock", "height", block.GetHeight(), "blkHash", hex.EncodeToString(block.Hash(config)),
+			"txHash", hex.EncodeToString(txHash), "errTxHash", hex.EncodeToString(block.TxHash),
+			"blkData", hex.EncodeToString(types.Encode(block)))
 		return nil, nil, types.ErrCheckTxHash
 	}
+	// 存在错误交易, 或共识生成区块时未设置TxHash, 需要重新赋值
 	block.TxHash = txHash
 	ulog.Debug("PreExecBlock", "CalcMerkleRootCache", types.Since(beg))
 	beg = types.Now()
@@ -416,7 +424,7 @@ func PreExecBlock(client queue.Client, prevStateRoot []byte, block *types.Block,
 	if err != nil {
 		return nil, nil, err
 	}
-	//println("2")
+
 	if errReturn && !bytes.Equal(block.StateHash, stateHash) {
 		err = ExecKVSetRollback(client, stateHash)
 		if err != nil {
@@ -427,6 +435,8 @@ func PreExecBlock(client queue.Client, prevStateRoot []byte, block *types.Block,
 				rd.OutputReceiptDetails(block.Txs[i].Execer, ulog)
 			}
 		}
+		ulog.Error("PreExecBlock ErrCheckStateHash", "height", block.Height,
+			"calcHash", common.ToHex(stateHash), "recvHash", common.ToHex(block.StateHash))
 		return nil, nil, types.ErrCheckStateHash
 	}
 	block.StateHash = stateHash
@@ -442,7 +452,9 @@ func PreExecBlock(client queue.Client, prevStateRoot []byte, block *types.Block,
 	}
 	ulog.Debug("PreExecBlock", "CheckBlock", types.Since(beg))
 
-	detail.KV = kvset
+	if len(kvset) > 0 {
+		detail.KV = kvset
+	}
 	detail.PrevStatusHash = prevStateRoot
 	return &detail, deltxs, nil
 }
@@ -486,7 +498,7 @@ func ExecBlockUpgrade(client queue.Client, prevStateRoot []byte, block *types.Bl
 	return err
 }
 
-//CreateNewBlock : Create a New Block
+// CreateNewBlock : Create a New Block
 func CreateNewBlock(cfg *types.Chain33Config, parent *types.Block, txs []*types.Transaction) *types.Block {
 	newblock := &types.Block{}
 	newblock.Height = parent.Height + 1
@@ -502,7 +514,7 @@ func CreateNewBlock(cfg *types.Chain33Config, parent *types.Block, txs []*types.
 	return newblock
 }
 
-//ExecAndCheckBlock ...
+// ExecAndCheckBlock ...
 func ExecAndCheckBlock(qclient queue.Client, block *types.Block, txs []*types.Transaction, result []int) (*types.Block, error) {
 	return ExecAndCheckBlockCB(qclient, block, txs, func(index int, receipt *types.ReceiptData) error {
 		if len(result) <= index {
@@ -522,7 +534,7 @@ func ExecAndCheckBlock(qclient queue.Client, block *types.Block, txs []*types.Tr
 	})
 }
 
-//ExecAndCheckBlockCB :
+// ExecAndCheckBlockCB :
 func ExecAndCheckBlockCB(qclient queue.Client, block *types.Block, txs []*types.Transaction, cb func(int, *types.ReceiptData) error) (*types.Block, error) {
 	block2 := CreateNewBlock(qclient.GetConfig(), block, txs)
 	detail, deltx, err := ExecBlock(qclient, block.StateHash, block2, false, true, false)
@@ -558,7 +570,7 @@ func ExecAndCheckBlockCB(qclient queue.Client, block *types.Block, txs []*types.
 	return detail.Block, nil
 }
 
-//ResetDatadir 重写datadir
+// ResetDatadir 重写datadir
 func ResetDatadir(cfg *types.Config, datadir string) string {
 	// Check in case of paths like "/something/~/something/"
 	if len(datadir) >= 2 && datadir[:2] == "~/" {
@@ -570,7 +582,7 @@ func ResetDatadir(cfg *types.Config, datadir string) string {
 		datadir = filepath.Join(dir, datadir[2:])
 	}
 	if len(datadir) >= 6 && datadir[:6] == "$TEMP/" {
-		dir, err := ioutil.TempDir("", "chain33datadir-")
+		dir, err := os.MkdirTemp("", "chain33datadir-")
 		if err != nil {
 			panic(err)
 		}
@@ -585,9 +597,9 @@ func ResetDatadir(cfg *types.Config, datadir string) string {
 	return datadir
 }
 
-//CreateTestDB 创建一个测试数据库
+// CreateTestDB 创建一个测试数据库
 func CreateTestDB() (string, db.DB, db.KVDB) {
-	dir, err := ioutil.TempDir("", "goleveldb")
+	dir, err := os.MkdirTemp("", "goleveldb")
 	if err != nil {
 		panic(err)
 	}
@@ -598,7 +610,7 @@ func CreateTestDB() (string, db.DB, db.KVDB) {
 	return dir, leveldb, db.NewKVDB(leveldb)
 }
 
-//CloseTestDB 创建一个测试数据库
+// CloseTestDB 创建一个测试数据库
 func CloseTestDB(dir string, dbm db.DB) {
 	err := os.RemoveAll(dir)
 	if err != nil {
@@ -607,7 +619,7 @@ func CloseTestDB(dir string, dbm db.DB) {
 	dbm.Close()
 }
 
-//SaveKVList 保存kvs to database
+// SaveKVList 保存kvs to database
 func SaveKVList(kvdb db.DB, kvs []*types.KeyValue) {
 	//printKV(kvs)
 	batch := kvdb.NewBatch(true)
@@ -624,7 +636,7 @@ func SaveKVList(kvdb db.DB, kvs []*types.KeyValue) {
 	}
 }
 
-//PrintKV 打印KVList
+// PrintKV 打印KVList
 func PrintKV(kvs []*types.KeyValue) {
 	for i := 0; i < len(kvs); i++ {
 		fmt.Printf("KV %d %s(%s)\n", i, string(kvs[i].Key), common.ToHex(kvs[i].Value))

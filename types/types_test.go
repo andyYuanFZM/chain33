@@ -624,7 +624,7 @@ func getRealBlockDetail() *BlockDetail {
 	return &block
 }
 
-//go test -run=none -bench=2Str -benchmem
+// go test -run=none -bench=2Str -benchmem
 func BenchmarkBytes2Str(b *testing.B) {
 	if testing.Short() {
 		b.Skip("skipping in short mode.")
@@ -829,4 +829,14 @@ func TestFormatFloatDisplay2Value(t *testing.T) {
 	assert.Nil(t, err)
 	assert.Equal(t, int64(99999999900000), v)
 
+}
+
+func TestGetParaExecName(t *testing.T) {
+
+	driverName := GetParaExecName([]byte("user.p.para.none"))
+	assert.Equal(t, "none", string(driverName))
+	driverName = GetParaExecName([]byte("user.p.para.user.none"))
+	assert.Equal(t, "user.none", string(driverName))
+	driverName = GetRealExecName([]byte("user.p.para.user.none"))
+	assert.Equal(t, "none", string(driverName))
 }

@@ -2,8 +2,6 @@
 // Use of this source code is governed by a BSD-style
 // license that can be found in the LICENSE file.
 
-// +build go1.8
-
 // package cli RunChain33函数会加载各个模块，组合成区块链程序
 //主循环由消息队列驱动。
 //消息队列本身可插拔，可以支持各种队列
@@ -21,7 +19,9 @@ import (
 	"path/filepath"
 	"runtime"
 
-	"github.com/33cn/chain33/common/crypto"
+	"github.com/33cn/chain33/common/address"
+
+	cryptocli "github.com/33cn/chain33/common/crypto/client"
 
 	"github.com/33cn/chain33/p2p"
 
@@ -63,11 +63,11 @@ var (
 	startHeight = flag.Int64("startheight", 0, "export block start height")
 )
 
-//RunChain33 : run Chain33
+// RunChain33 : run Chain33
 func RunChain33(name, defCfg string) {
 	flag.Parse()
 	if *versionCmd {
-		fmt.Println(version.GetVersion())
+		fmt.Printf("%s %s\n", version.GetVersion(), version.BuildTime)
 		return
 	}
 	if *configPath == "" {
@@ -151,7 +151,6 @@ func RunChain33(name, defCfg string) {
 	runtime.GOMAXPROCS(cpuNum)
 	//开始区块链模块加载
 	//channel, rabitmq 等
-	crypto.Init(chain33Cfg.GetModuleConfig().Crypto, chain33Cfg.GetSubConfig().Crypto)
 	version.SetLocalDBVersion(cfg.Store.LocalDBVersion)
 	version.SetStoreDBVersion(cfg.Store.StoreDBVersion)
 	version.SetAppVersion(cfg.Version)
@@ -160,6 +159,9 @@ func RunChain33(name, defCfg string) {
 	q := queue.New("channel")
 	q.SetConfig(chain33Cfg)
 
+	address.Init(cfg.Address)
+	crypto := cryptocli.New()
+	crypto.SetQueueClient(q.Client())
 	log.Info("loading mempool module")
 	mem := mempool.New(chain33Cfg)
 	mem.SetQueueClient(q.Client())
@@ -218,6 +220,8 @@ func RunChain33(name, defCfg string) {
 		health.Close()
 		log.Info("begin close blockchain module")
 		chain.Close()
+		log.Info("begin close crypto module")
+		crypto.Close()
 		log.Info("begin close mempool module")
 		mem.Close()
 		log.Info("begin close P2P module")
@@ -250,9 +254,9 @@ func createFile(filename string) (*os.File, error) {
 func watching() {
 	var m runtime.MemStats
 	runtime.ReadMemStats(&m)
-	log.Info("info:", "NumGoroutine:", runtime.NumGoroutine())
-	log.Info("info:", "Mem:", m.Sys/(1024*1024))
-	log.Info("info:", "HeapAlloc:", m.HeapAlloc/(1024*1024))
+	log.Info("GC runtime info:", "NumGoroutine:", runtime.NumGoroutine())
+	log.Info("GC runtime info:", "Mem:", m.Sys/(1024*1024))
+	log.Info("GC runtime info:", "HeapAlloc:", m.HeapAlloc/(1024*1024))
 }
 
 func pwd() string {
