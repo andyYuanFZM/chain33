@@ -8,7 +8,6 @@ package btcbase
 
 import (
 	"crypto/sha256"
-	"fmt"
 
 	"github.com/33cn/chain33/system/address/btc"
 
@@ -38,13 +37,8 @@ func (t btcBaseTransformer) ByteToBase58(bin []byte) (str string) {
 
 //TODO: 根据私钥类型进行判断，选择输出压缩或非压缩公钥
 
-// PrivKeyToPub 32字节私钥生成压缩格式公钥
+// PrivKeyToPub 私钥生成公钥
 func (t btcBaseTransformer) PrivKeyToPub(keyTy uint32, priv []byte) (pub []byte, err error) {
-	if len(priv) != 32 && len(priv) != 64 {
-		return nil, fmt.Errorf("invalid priv key byte")
-	}
-	//pub = secp256k1.PubkeyFromSeckey(priv)
-
 	edcrypto, err := crypto.Load(crypto.GetName(int(keyTy)), -1)
 	if err != nil {
 		return nil, err

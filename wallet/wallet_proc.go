@@ -45,7 +45,6 @@ import (
 func (wallet *Wallet) ProcSignRawTx(unsigned *types.ReqSignRawTx) (string, error) {
 	wallet.mtx.Lock()
 	defer wallet.mtx.Unlock()
-	index := unsigned.Index
 
 	//Privacy交易功能，需要在隐私plugin里面检查，而不是所有交易签名都检查，在隐私启动scan时候会导致其他交易签名失败，同时这里在scaning时候，
 	//需要返回一个错误，而不是nil
@@ -77,7 +76,17 @@ func (wallet *Wallet) ProcSignRawTx(unsigned *types.ReqSignRawTx) (string, error
 		if len(keyByte) == 0 {
 			return "", types.ErrPrivateKeyLen
 		}
-		cr, err := crypto.Load(types.GetSignName("", wallet.SignType), wallet.lastHeader.GetHeight())
+		// 通过 addressID 推导 signType：优先使用地址驱动提供的 CryptoID，
+		// 这样指定 -p 4 时自动使用 dilithium(261) 而非钱包默认的 secp256k1(1)
+		signType := int(wallet.SignType)
+		if addressID != -1 {
+			if drv, drvErr := address.LoadDriver(addressID, -1); drvErr == nil {
+				if cd, ok := drv.(interface{ CryptoID() int32 }); ok {
+					signType = int(cd.CryptoID())
+				}
+			}
+		}
+		cr, err := crypto.Load(types.GetSignName("", signType), wallet.lastHeader.GetHeight())
 		if err != nil {
 			return "", err
 		}
@@ -85,11 +94,20 @@ func (wallet *Wallet) ProcSignRawTx(unsigned *types.ReqSignRawTx) (string, error
 		if err != nil {
 			return "", err
 		}
+		// 用推导出的 signType 编码 signID（覆盖下方默认的 wallet.SignType）
+		signID := types.EncodeSignID(int32(signType), addressID)
+		return wallet.signTx(signID, key, unsigned)
 	} else {
 		return "", types.ErrNoPrivKeyOrAddr
 	}
 	// signID integrate crypto ID with address ID
 	signID := types.EncodeSignID(int32(wallet.SignType), addressID)
+
+	return wallet.signTx(signID, key, unsigned)
+}
+
+// signTx performs the actual transaction signing (extracted from ProcSignRawTx).
+func (wallet *Wallet) signTx(signID int32, key crypto.PrivKey, unsigned *types.ReqSignRawTx) (string, error) {
 
 	txByteData, err := common.FromHex(unsigned.GetTxHex())
 	if err != nil {
@@ -147,10 +165,11 @@ func (wallet *Wallet) ProcSignRawTx(unsigned *types.ReqSignRawTx) (string, error
 		signedTx := hex.EncodeToString(txHex)
 		return signedTx, nil
 	}
-	if int(index) > len(group.GetTxs()) {
+	if int(unsigned.GetIndex()) > len(group.GetTxs()) {
 		return "", types.ErrIndex
 	}
-	if index <= 0 {
+	idx := unsigned.GetIndex()
+	if idx <= 0 {
 		//设置过期需要重构
 		group.SetExpire(cfg, 0, time.Duration(expire))
 		group.RebuiltGroup()
@@ -165,8 +184,8 @@ func (wallet *Wallet) ProcSignRawTx(unsigned *types.ReqSignRawTx) (string, error
 		signedTx := hex.EncodeToString(txHex)
 		return signedTx, nil
 	}
-	index--
-	err = group.SignN(int(index), signID, key)
+	idx--
+	err = group.SignN(int(idx), signID, key)
 	if err != nil {
 		return "", err
 	}
@@ -323,8 +342,19 @@ func (wallet *Wallet) ProcCreateNewAccount(Label *types.ReqNewAccount) (*types.W
 		return nil, err
 	}
 
+	// 通过 addressID 推导 signType：优先使用地址驱动提供的 CryptoID，
+	// 这样 -t 4 自动使用 dilithium(261) 生成量子密钥对
+	signType := wallet.SignType
+	if Label.GetAddressID() != -1 {
+		if drv, drvErr := address.LoadDriver(Label.GetAddressID(), -1); drvErr == nil {
+			if cd, ok := drv.(interface{ CryptoID() int32 }); ok {
+				signType = int(cd.CryptoID())
+			}
+		}
+	}
+
 	for {
-		privkeyhex, err := GetPrivkeyBySeed(wallet.walletStore.GetDB(), seed, 0, wallet.SignType, wallet.CoinType)
+		privkeyhex, err := GetPrivkeyBySeed(wallet.walletStore.GetDB(), seed, 0, signType, wallet.CoinType)
 		if err != nil {
 			walletlog.Error("ProcCreateNewAccount", "GetPrivkeyBySeed err", err)
 			return nil, err
@@ -335,7 +365,7 @@ func (wallet *Wallet) ProcCreateNewAccount(Label *types.ReqNewAccount) (*types.W
 			return nil, err
 		}
 
-		pub, err := bipwallet.PrivkeyToPub(cointype, uint32(wallet.SignType), privkeybyte)
+		pub, err := bipwallet.PrivkeyToPub(cointype, uint32(signType), privkeybyte)
 		if err != nil {
 			seedlog.Error("ProcCreateNewAccount PrivkeyToPub", "err", err)
 			return nil, types.ErrPrivkeyToPub
